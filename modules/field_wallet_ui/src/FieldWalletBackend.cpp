@@ -8217,7 +8217,7 @@ void FieldWalletBackend::prepareTokenReceiveLink(QString payer)
                 const auto code=result.value("code").toString();
                 // Only stable local error codes cross into the QML message map.
                 static const QStringList safeCodes={"token_receive_link_requires_fresh_holder","token_receive_link_holder_unverified",
-                    "private_sync_stale","operation_in_progress","token_context_unverified","software_signer_required",
+                    "private_sync_stale","token_quote_sync_persistence_unverified","operation_in_progress","token_context_unverified","software_signer_required",
                     "token_deployment_unverified","program_proposal_pending","request_failed","approval_not_authorized"};
                 if(safeCodes.contains(code))token.insert("requestCode",code);
                 if(code=="token_receive_link_requires_fresh_holder"||code=="token_receive_link_holder_unverified"){
@@ -8244,6 +8244,7 @@ void FieldWalletBackend::loadTokenReceiveLink()
        token.value("accountId")!=accountId().toLower()||token.value("zoneId")!=m_readinessZone||
        token.value("receiveLinkState")=="loading")return;
     token.remove("receiveRequest");
+    token.remove("receiveLinkCode");
     token.insert("receiveLinkState","loading");
     const auto snapshot=compactJson(token), wallet=storagePath();
     const auto generation=m_tokenDiscoveryGeneration;
@@ -8257,10 +8258,17 @@ void FieldWalletBackend::loadTokenReceiveLink()
         valid&=tokenReceiveRequestSyntax(result.value("receiveRequest").toString());
         token.insert("receiveLinkState",valid?"ready":"unavailable");
         if(valid)token.insert("receiveRequest",result.value("receiveRequest"));
+        else {
+            const auto code=result.value("code").toString();
+            static const QStringList known={"token_receive_link_unavailable","token_context_unverified",
+                "private_sync_stale","operation_in_progress","permission_denied","approval_not_authorized"};
+            token.insert("receiveLinkCode",reply.ok()&&result.value("ok")==false&&known.contains(code)
+                ?code:QStringLiteral("receive_request_unverified"));
+        }
         setTokenDiscoveryJson(compactJson(token));
     };
     if(!getTokenLink(m_logos->field_wallet,token,done)){
-        token.insert("receiveLinkState","unavailable");setTokenDiscoveryJson(compactJson(token));
+        token.insert("receiveLinkState","unavailable");token.insert("receiveLinkCode","receive_request_unverified");setTokenDiscoveryJson(compactJson(token));
     }
 }
 

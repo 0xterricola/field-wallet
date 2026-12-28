@@ -270,6 +270,46 @@ LOGOS_TEST(private_sync_requirement_reads_the_chain_cursor)
     LOGOS_ASSERT_FALSE(field::privateSyncCurrent(true, 0, true, 0, lag));
 }
 
+LOGOS_TEST(receive_link_capture_requires_the_initialization_block_even_within_freshness_window)
+{
+    LOGOS_ASSERT_TRUE(field::privateSyncCurrent(true, 100, true, 98, field::kPrivateSyncMaxLagBlocks));
+    LOGOS_ASSERT_FALSE(field::receiveLinkPrivateSyncCurrent(true, 100, true, 98, 99));
+    LOGOS_ASSERT_TRUE(field::receiveLinkPrivateSyncCurrent(true, 100, true, 99, 99));
+    LOGOS_ASSERT_TRUE(field::receiveLinkPrivateSyncCurrent(true, 100, true, 100, 99));
+    LOGOS_ASSERT_FALSE(field::receiveLinkPrivateSyncCurrent(true, 100, true, 101, 99));
+    LOGOS_ASSERT_FALSE(field::receiveLinkPrivateSyncCurrent(true, 100, false, 100, 99));
+    LOGOS_ASSERT_FALSE(field::receiveLinkPrivateSyncCurrent(false, 100, true, 100, 99));
+    LOGOS_ASSERT_FALSE(field::receiveLinkPrivateSyncCurrent(true, 100, true, 100, 101));
+    LOGOS_ASSERT_FALSE(field::receiveLinkPrivateSyncCurrent(true, 100, true, -1, 0));
+}
+
+LOGOS_TEST(receive_link_payer_poll_syncs_before_capture_and_draft_rechecks_fresh_holder)
+{
+    const auto poll=functionBody("std::string FieldWalletModule::wallet_poll_transaction(");
+    const auto lock=poll.find("field::ExclusiveOperation exclusive(transaction_state_)");
+    const auto receipt=poll.find("receiveLinkReceiptWithinReview(");
+    const auto sync=poll.find("ensureReceiveLinkPrivateState(wallet_scope,zone,init_block,true)");
+    const auto capture=poll.find("captureReceiveLink(");
+    const auto check=poll.find("receiveLinkStateCurrent(init_block)");
+    const auto record=poll.find("recordReceiveLinkCapture(");
+    for(const auto at:{lock,receipt,sync,capture,check,record})LOGOS_ASSERT_TRUE(at!=std::string::npos);
+    LOGOS_ASSERT_TRUE(lock<receipt&&receipt<sync&&sync<capture&&capture<check&&check<record);
+    const auto ensure=functionBody("const char* FieldWalletModule::ensureReceiveLinkPrivateState(");
+    const auto batch=ensure.find("syncWalletToChainTipInBatches(walletRuntime(),15000,&progress,true)");
+    const auto save=ensure.find("lez_core.save(&save_error,15000)");
+    const auto persist=ensure.find("syncSavedWalletStorage(walletRuntime(),wallet)");
+    for(const auto at:{batch,save,persist})LOGOS_ASSERT_TRUE(at!=std::string::npos);
+    LOGOS_ASSERT_TRUE(batch<save&&save<persist&&persist<ensure.rfind("receiveLinkStateCurrent(minimum_block)"));
+    LOGOS_ASSERT_TRUE(ensure.find("activeWalletScope()==wallet&&providerGrantZone()==zone")!=std::string::npos);
+    LOGOS_ASSERT_TRUE(ensure.find("walletRuntime().lez_core.hasWalletLock()")!=std::string::npos);
+    const auto prep=functionBody("std::string FieldWalletModule::wallet_prepare_token_receive_link(");
+    const auto prep_sync=prep.find("ensureReceiveLinkPrivateState(scope,zone,0,false)");
+    const auto holder=prep.find("privateTokenReceiveLinkSetupState(");
+    const auto draft=prep.find("createProgramCallReview(q)");
+    for(const auto at:{prep_sync,holder,draft})LOGOS_ASSERT_TRUE(at!=std::string::npos);
+    LOGOS_ASSERT_TRUE(prep_sync<holder&&holder<draft);
+}
+
 LOGOS_TEST(private_routes_are_rechecked_before_the_barrier_and_the_submission)
 {
     const std::string impl = functionBody(

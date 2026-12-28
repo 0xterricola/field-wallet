@@ -1514,6 +1514,56 @@ Item {
             }
         }
 
+        function test_privateTokenReceiveRequestPrepareSpinnerAndExplicitCopy() {
+            var oldKind=fakeBackend.accountKind, oldAccount=fakeBackend.accountId, oldAccounts=fakeBackend.accountsJson
+            var owner="11".repeat(32), definition="044b4d1cae0af8fc3ab2adf709be6159f40e01bd2ebb04ffd6befb509fc537a8"
+            var zone="52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb"
+            var program="d7938095a321baf0b3acfd5837434c0694e32afeb3a948f1725fe3215997d6c9"
+            var request="field-token-receive:v1:"+"A".repeat(1995)
+            var dialog=findChild(view,"tokenDiscoveryDialog")
+            var token={state:"ready",accountId:owner,accountKind:"private",zoneId:zone,definitionId:definition,
+                programId:program,name:"Token A",symbol:"TKNA",decimals:18,holdingSource:"private_state_synced",
+                holdingStatus:"initialized",balanceRaw:"0",programVerified:true,tokenReviewAvailable:true,
+                programEvidence:"published_mutable_artifact",tokenReceiveLinkAvailable:true,tokenReceiveLinkSetupState:"unavailable"}
+            fakeBackend.accountKind="private";fakeBackend.accountId=owner
+            fakeBackend.accountsJson=JSON.stringify([{accountId:owner,accountKind:"private"}])
+            try {
+                tryVerify(function(){return view.accountControlsEnabled && view.liveAccountId===owner})
+                view.openTokenAsset(definition,false,true);tryCompare(dialog,"opened",true)
+                fakeBackend.tokenDiscoveryJson=JSON.stringify(token)
+                var prepare=findChild(dialog,"loadTokenReceiveLinkButton"), copy=findChild(dialog,"copyTokenReceiveLinkButton")
+                var status=findChild(dialog,"tokenReceiveLinkReadyStatus"), spinner=findChild(dialog,"tokenLoadingProgress"), header=findChild(dialog,"tokenHeader")
+                var unavailable=findChild(dialog,"tokenReceiveLinkUnavailable")
+                tryVerify(function(){return prepare.visible && prepare.enabled})
+                compare(prepare.text,"Prepare receive request");compare(prepare.visualRole,"primary")
+                verify(!copy.visible && !status.visible && !spinner.visible)
+                view.copyToClipboard("clipboard-before-receive")
+                var before=fakeBackend.tokenLinkLoads
+                prepare.clicked();compare(fakeBackend.tokenLinkLoads,before+1)
+                compare(readClipboard(),"clipboard-before-receive")
+                token.receiveLinkState="loading";fakeBackend.tokenDiscoveryJson=JSON.stringify(token)
+                tryVerify(function(){return spinner.visible && spinner.running && !prepare.visible && !copy.visible})
+                compare(header.title,"Preparing receive request…")
+                token.receiveLinkState="ready";token.receiveRequest=request;fakeBackend.tokenDiscoveryJson=JSON.stringify(token)
+                tryVerify(function(){return copy.visible && copy.enabled && status.visible && !spinner.visible && !prepare.visible})
+                compare(status.text,"Ready to share");compare(copy.text,"Copy receive request");compare(copy.visualRole,"primary")
+                compare(readClipboard(),"clipboard-before-receive")
+                copy.clicked();compare(readClipboard(),request);compare(status.text,"Copied to clipboard")
+                token.receiveLinkState="unavailable";token.receiveLinkCode="private_sync_stale";delete token.receiveRequest
+                fakeBackend.tokenDiscoveryJson=JSON.stringify(token)
+                tryVerify(function(){return prepare.visible && unavailable.visible && !copy.visible && !status.visible})
+                compare(prepare.text,"Retry preparation");verify(unavailable.text.indexOf("sync")>=0)
+                token.receiveLinkState="ready";token.receiveRequest="invalid";delete token.receiveLinkCode
+                fakeBackend.tokenDiscoveryJson=JSON.stringify(token)
+                tryVerify(function(){return !copy.visible && !status.visible && prepare.visible && unavailable.visible})
+                compare(readClipboard(),request)
+            } finally {
+                dialog.close();tryCompare(dialog,"opened",false)
+                fakeBackend.accountKind=oldKind;fakeBackend.accountId=oldAccount;fakeBackend.accountsJson=oldAccounts
+                fakeBackend.tokenDiscoveryJson=""
+            }
+        }
+
         function test_privateTrackedTokenSendEntersOrdinaryTokenComposer() {
             var previousKind=fakeBackend.accountKind
             var previousAssets=fakeBackend.trackedAssetsJson

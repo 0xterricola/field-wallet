@@ -5297,7 +5297,7 @@ std::string FieldWalletModule::wallet_prepare_token_receive_link(const std::stri
        !provider_state_.ready()||!transaction_state_.ready()||!account_persistence_.read().verified||
        zone!=providerGrantZone()||payer==keycard_account_id_||
        !walletRuntime().lez_core.foreignTokenRuntimeAvailable())return connectionRefusal("token_context_unverified");
-    if(sync_incomplete_||!privateStateSynced())return connectionRefusal("private_sync_stale");
+    if(sync_incomplete_)return connectionRefusal("private_sync_stale");
     const auto p=resolveSigningSource(walletRuntime(),payer,field::AccountKind::Public,keycard_account_id_);
     const auto h=resolveSigningSource(walletRuntime(),holder,field::AccountKind::Private,keycard_account_id_);
     if(!p||!h||*p!=field::SigningSource::Software||*h!=field::SigningSource::Software)
@@ -5309,6 +5309,9 @@ std::string FieldWalletModule::wallet_prepare_token_receive_link(const std::stri
     q.program_zone_id=zone;q.program_id=program;q.token_definition=definition;q.token_route=field::token_review::kReceiveLinkRoute;
     q.token_private_recipient=holder;q.program_instruction_hex="01"+definition;
     if(!field::receiveLinkTokenRequest(q))return connectionRefusal("token_context_unverified");
+    // Inspection may have been followed by several new blocks before the
+    // user chooses the payer. Refresh that wallet, not the selected account.
+    if(auto reason=ensureReceiveLinkPrivateState(scope,zone,0,false))return connectionRefusal(reason);
     // Discovery is only a snapshot. Refuse before creating a draft when the
     // actual private state can no longer generate the legacy receive request.
     // Repeat this prerequisite at unsigned fee review and actual submission.
@@ -5316,7 +5319,7 @@ std::string FieldWalletModule::wallet_prepare_token_receive_link(const std::stri
     const auto raw=walletRuntime().lez_core.get_account_private(holder,&holding_error);
     if(scope!=activeWalletScope()||zone!=providerGrantZone()||!wallet_open_||zone_bound_pending_reopen_)
         return connectionRefusal("token_context_unverified");
-    if(sync_incomplete_||!privateStateSynced())return connectionRefusal("private_sync_stale");
+    if(sync_incomplete_||!receiveLinkStateCurrent(0))return connectionRefusal("private_sync_stale");
     const std::string setup=field::privateTokenReceiveLinkSetupState(holding_error.ok()?raw:std::string{});
     if(setup!="eligible")return connectionRefusal(setup=="requires_fresh_account"?
         "token_receive_link_requires_fresh_holder":"token_receive_link_holder_unverified");
@@ -6430,6 +6433,45 @@ bool FieldWalletModule::privateStateSynced()
     return field::privateSyncCurrent(
         tip_error.ok(), tip, last_error.ok(), last,
         field::kPrivateSyncMaxLagBlocks);
+}
+
+// Read-only and bounded. Capture may need the initialization block itself
+// even when the normal private balance freshness window has not expired.
+bool FieldWalletModule::receiveLinkStateCurrent(uint64_t minimum_block)
+{
+    logos::CallError tip_error,last_error;
+    const int64_t tip=walletRuntime().lez_core.get_current_block_height(&tip_error,3000);
+    const int64_t last=walletRuntime().lez_core.get_last_synced_block(&last_error,3000);
+    return field::receiveLinkPrivateSyncCurrent(tip_error.ok(),tip,last_error.ok(),last,minimum_block);
+}
+
+const char* FieldWalletModule::ensureReceiveLinkPrivateState(const std::string& wallet,
+    const std::string& zone,uint64_t minimum_block,bool persist_current)
+{
+    const auto current=[&]{return !wallet.empty()&&!zone.empty()&&wallet_open_&&!sync_incomplete_&&
+        !zone_bound_pending_reopen_&&activeWalletScope()==wallet&&providerGrantZone()==zone&&
+        walletRuntime().lez_core.hasWalletLock()&&account_persistence_.read().verified;};
+    if(!current())return "token_context_unverified";
+    if(receiveLinkStateCurrent(minimum_block)&&!persist_current)
+        return current()?nullptr:"token_context_unverified";
+    if(!current())return "token_context_unverified";
+    SyncProgress progress;
+    // One bounded incremental batch. No claim, signing, rescan or restore.
+    // If this is an old wallet, save verified partial progress and let the
+    // next check continue; never capture while the required block is missing.
+    const bool at_tip=syncWalletToChainTipInBatches(walletRuntime(),15000,&progress,true);
+    if(!current())return "token_context_unverified";
+    if(!at_tip&&!(progress.start>=0&&progress.reached>progress.start))return "private_sync_stale";
+    logos::CallError save_error;
+    const auto saved=walletRuntime().lez_core.save(&save_error,15000);
+    if(!current())return "token_context_unverified";
+    if(!save_error.ok()||saved!=kWalletFfiSuccess||!syncSavedWalletStorage(walletRuntime(),wallet))
+        return "token_quote_sync_persistence_unverified";
+    if(!current())return "token_context_unverified";
+    if(at_tip)sync_freshness_.recordSuccess(wallet,zone,
+        static_cast<int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count()),progress.reached);
+    return receiveLinkStateCurrent(minimum_block)&&current()?nullptr:"private_sync_stale";
 }
 
 // Deshielding pays an owned public account that is already in the public
@@ -9747,9 +9789,19 @@ std::string FieldWalletModule::wallet_poll_transaction(
                  if(current->token_link_approval){
                     if((*reply)["success"]==false)
                         return transaction_state_.recordSequencerReceipt(request_id,*hash,*reply);
-                    if(!privateStateSynced())return false;
+                    // A receipt may have landed while proof generation was
+                    // running on a public fee payer's screen. The private
+                    // wallet cursor is independent of the selected account.
+                    // Verify the reviewed fee/hash before syncing or capturing.
+                    if(!field::token_review::receiveLinkReceiptWithinReview(*current->token_link_approval,*hash,*reply))
+                        return false;
+                    const auto init_block=std::stoull((*reply)["block"].get<std::string>());
+                    if(auto reason=ensureReceiveLinkPrivateState(wallet_scope,zone,init_block,true)){
+                        out["receiptReconciliation"]=reason;
+                        return false;
+                    }
                     auto capture=walletRuntime().lez_core.captureReceiveLink(*current->token_link_approval,*hash);
-                    return capture&&privateStateSynced()&&wallet_scope==activeWalletScope()&&zone==providerGrantZone()&&
+                    return capture&&receiveLinkStateCurrent(init_block)&&wallet_scope==activeWalletScope()&&zone==providerGrantZone()&&
                         transaction_state_.recordReceiveLinkCapture(request_id,*hash,*reply,capture->capture);
                  }
                  if(current->foreign_token_approval)return transaction_state_.recordForeignPrivateSenderReceipt(request_id,*hash,*reply,sender_evidence);

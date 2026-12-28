@@ -491,6 +491,11 @@ private:
         const std::string& amount_le16_hex);
     bool privateTransferStateCurrent(const field::TransactionRequest& request);
     bool privateStateSynced();
+    bool receiveLinkStateCurrent(uint64_t minimum_block);
+    // Caller holds the exclusive wallet operation lock. No transaction is
+    // prepared or sent by this bounded, incremental synchronization.
+    const char* ensureReceiveLinkPrivateState(const std::string& wallet,
+        const std::string& zone,uint64_t minimum_block,bool persist_current);
     bool deshieldingRecipientAdmitted(const field::TransactionRequest& request);
     std::string proposeAppTransfer(const char* op, field::TransactionRequestKind kind,
         const std::string& account_id, const std::string& expected_zone,

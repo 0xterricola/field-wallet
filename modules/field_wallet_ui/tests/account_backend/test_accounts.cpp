@@ -3714,6 +3714,12 @@ private slots:
         QCOMPARE(st.tokenLinkReads,1);
         st.pendingTokenLink();
         QCOMPARE(tokenView(backend).value("receiveRequest"),QJsonValue(request));
+        QCOMPARE(tokenView(backend).value("receiveLinkState"),QJsonValue("ready"));
+        st.linkReply=QStringLiteral(R"({"ok":false,"code":"token_context_unverified"})");
+        backend.loadTokenReceiveLink();st.pendingTokenLink();
+        QCOMPARE(tokenView(backend).value("receiveLinkState"),QJsonValue("unavailable"));
+        QCOMPARE(tokenView(backend).value("receiveLinkCode"),QJsonValue("token_context_unverified"));
+        QVERIFY(!tokenView(backend).contains("receiveRequest"));
         link.insert("definitionId",QString(64,'3'));st.linkReply=account_test::encode(link);
         backend.loadTokenReceiveLink();
         st.pendingTokenLink();

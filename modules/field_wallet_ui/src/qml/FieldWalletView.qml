@@ -8589,6 +8589,29 @@ Rectangle {
             result.zoneId === "52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb" &&
             result.programId === "d7938095a321baf0b3acfd5837434c0694e32afeb3a948f1725fe3215997d6c9" &&
             !!root.backend.prepareTokenReceiveLink && !!root.backend.loadTokenReceiveLink
+        readonly property bool initializedReceiveLink: receiveMode && privateSource && tokenLinkAvailable
+            && result.state === "ready" && result.programVerified === true && result.holdingStatus === "initialized"
+        readonly property bool receiveLinkPreparing: initializedReceiveLink && result.receiveLinkState === "loading"
+        readonly property bool receiveLinkReady: initializedReceiveLink && result.receiveLinkState === "ready"
+            && /^field-token-receive:v1:[A-Za-z0-9_-]{1994}[AEIMQUYcgkosw048]$/.test(result.receiveRequest || "")
+        property bool receiveLinkCopied: false
+        onReceiveLinkReadyChanged: if (!receiveLinkReady) receiveLinkCopied = false
+        function receiveLinkUnavailableText() {
+            switch (result ? result.receiveLinkCode : "") {
+            case "token_context_unverified":
+            case "private_sync_stale":
+                return "Wallet or private sync could not be verified. Close, sync, and try again."
+            case "operation_in_progress":
+                return "Another wallet operation is in progress. Wait, then retry."
+            case "permission_denied":
+            case "approval_not_authorized":
+                return "This wallet action is not authorized."
+            case "token_receive_link_unavailable":
+                return "No verified receive request is available for this holding. Retry after syncing. A holding initialized only for your own transfers needs a fresh private account for external receipt."
+            default:
+                return "The receive request could not be verified. Try again."
+            }
+        }
         readonly property bool tokenRequestSyntax: /^field-token-receive:v1:[A-Za-z0-9_-]{1994}[AEIMQUYcgkosw048]$/.test(tokenTransferRecipient.text.trim())
         readonly property string requestStatus: result && result.requestState || ""
         function requestRefusalText() {
@@ -8598,7 +8621,9 @@ Rectangle {
             case "token_receive_link_holder_unverified":
                 return "The private account could not be verified. Sync and inspect again. Nothing was signed or sent."
             case "private_sync_stale":
-                return "Private state is not current. Close, sync, then inspect again. Nothing was signed or sent."
+                return "Private synchronization is not complete. Close, sync, then inspect again. Nothing was signed or sent."
+            case "token_quote_sync_persistence_unverified":
+                return "Private synchronization could not be saved safely. Close, sync, then inspect again. Nothing was signed or sent."
             case "operation_in_progress":
                 return "Another wallet operation is in progress. Wait, then inspect again. Nothing was signed or sent."
             case "token_context_unverified":
@@ -8642,7 +8667,7 @@ Rectangle {
         readonly property bool openingQueuedReview: requestStatus === "queued"
             && !!queuedRequestId && !queuedReceiveLink && !reviewHandoffTimedOut
         readonly property bool recipientChecking: !!associatedRecipient && associatedRecipient.state === "checking"
-        readonly property bool compactLoading: tokenLoading || recipientChecking || openingQueuedReview || requestStatus === "saving"
+        readonly property bool compactLoading: tokenLoading || recipientChecking || receiveLinkPreparing || openingQueuedReview || requestStatus === "saving"
         readonly property bool tokenLoading: (sendMode || receiveMode)
             && (!result || result.state === "checking") && !root.backgroundSyncBusy
         function maybeOpenQueuedReview() {
@@ -8915,6 +8940,7 @@ Rectangle {
             pendingSend = false
             pendingReceive = false
             tokenDetailsExpanded = false
+            receiveLinkCopied = false
             reviewHandoffTimedOut = false
             sourceHoldingChoice = ""
             resetPublicDestination()
@@ -8966,8 +8992,8 @@ Rectangle {
               Layout.fillWidth: true
             id: tokenHeader
             objectName: "tokenHeader"
-            title: tokenDialog.recipientChecking ? "Checking recipient…" : tokenDialog.requestStatus === "saving" ? "Saving request…" : tokenDialog.openingQueuedReview ? "Opening review…" : tokenDialog.queuedReceiveLink ? "Draft saved" : tokenDialog.sendMode ? "Send token" : tokenDialog.receiveMode ? "Receive token" : tokenDialog.trackedRecord ? "Token details" : "Add token"
-            subtitle: tokenDialog.queuedReceiveLink ? "Nothing signed or sent." : tokenDialog.compactLoading ? "" : tokenDialog.sendMode ? "Choose the recipient and amount." : tokenDialog.receiveMode ? "Share your verified token holding address." : tokenDialog.trackedRecord ? "Inspect this token and its holdings." : "Inspect a token and track it in Assets."
+            title: tokenDialog.receiveLinkPreparing ? "Preparing receive request…" : tokenDialog.recipientChecking ? "Checking recipient…" : tokenDialog.requestStatus === "saving" ? "Saving request…" : tokenDialog.openingQueuedReview ? "Opening review…" : tokenDialog.queuedReceiveLink ? "Draft saved" : tokenDialog.sendMode ? "Send token" : tokenDialog.receiveMode ? "Receive token" : tokenDialog.trackedRecord ? "Token details" : "Add token"
+            subtitle: tokenDialog.queuedReceiveLink ? "Nothing signed or sent." : tokenDialog.compactLoading ? "" : tokenDialog.sendMode ? "Choose the recipient and amount." : tokenDialog.receiveMode ? (tokenDialog.privateSource ? "Prepare a verified request to receive this token." : "Share your verified token holding address.") : tokenDialog.trackedRecord ? "Inspect this token and its holdings." : "Inspect a token and track it in Assets."
           }
 
           Text {
@@ -9453,26 +9479,46 @@ Rectangle {
                     DialogActionButton {
                         objectName: "loadTokenReceiveLinkButton"
                         Layout.fillWidth: true
-                        visible: tokenDialog.tokenLinkAvailable && tokenDialog.result.holdingStatus === "initialized" && tokenDialog.result.receiveLinkState !== "ready"
-                        enabled: visible && tokenDialog.contextValid && tokenDialog.result.receiveLinkState !== "loading"
-                        text: tokenDialog.result && tokenDialog.result.receiveLinkState === "loading" ? "Checking…" : "Get token receive request"
-                        onClicked: root.backend.loadTokenReceiveLink()
+                        visualRole: "primary"
+                        visible: tokenDialog.initializedReceiveLink && !tokenDialog.receiveLinkReady && !tokenDialog.receiveLinkPreparing
+                        enabled: visible && tokenDialog.contextValid && !root.backgroundSyncBusy && !root.privacyMode
+                        text: tokenDialog.result && tokenDialog.result.receiveLinkState === "unavailable" ? "Retry preparation" : "Prepare receive request"
+                        onClicked: {
+                            tokenDialog.receiveLinkCopied = false
+                            root.backend.loadTokenReceiveLink()
+                        }
                     }
                     Text {
                         Layout.fillWidth: true
-                        visible: tokenDialog.tokenLinkAvailable && tokenDialog.result.receiveLinkState === "unavailable"
-                        text: "No verified initialization link for this holding. Create a fresh private account to receive this token."
+                        objectName: "tokenReceiveLinkUnavailable"
+                        visible: tokenDialog.initializedReceiveLink && !tokenDialog.receiveLinkReady &&
+                            (tokenDialog.result.receiveLinkState === "unavailable" || tokenDialog.result.receiveLinkState === "ready")
+                        text: tokenDialog.receiveLinkUnavailableText()
                         wrapMode: Text.WordWrap
                         color: root.secondary
+                        font.pixelSize: 11
+                    }
+                    Text {
+                        objectName: "tokenReceiveLinkReadyStatus"
+                        Layout.fillWidth: true
+                        visible: tokenDialog.receiveLinkReady
+                        text: tokenDialog.receiveLinkCopied ? "Copied to clipboard" : "Ready to share"
+                        color: fieldTheme.success
+                        font.pixelSize: 12
+                        font.bold: true
                     }
                     DialogActionButton {
                         objectName: "copyTokenReceiveLinkButton"
                         Layout.fillWidth: true
-                        visible: tokenDialog.tokenLinkAvailable && tokenDialog.result.receiveLinkState === "ready"
-                        enabled: visible && tokenDialog.contextValid && !root.privacyMode &&
-                            /^field-token-receive:v1:[A-Za-z0-9_-]{1994}[AEIMQUYcgkosw048]$/.test(tokenDialog.result.receiveRequest || "")
-                        text: "Copy token receive request"
-                        onClicked: root.copyToClipboard(tokenDialog.result.receiveRequest)
+                        visualRole: "primary"
+                        visible: tokenDialog.receiveLinkReady
+                        enabled: visible && tokenDialog.contextValid && !root.privacyMode
+                        text: "Copy receive request"
+                        onClicked: {
+                            if (!tokenDialog.receiveLinkReady || !tokenDialog.contextValid || root.privacyMode) return
+                            root.copyToClipboard(tokenDialog.result.receiveRequest)
+                            tokenDialog.receiveLinkCopied = true
+                        }
                     }
                 }
                 ColumnLayout {
