@@ -129,10 +129,42 @@ int main() {
         marker.root.identity.request_id=*requestId+1;
         marker.root.identity.nonce="3";exact.quote.identity=marker.root.identity;
         assert(recordAttempt(dir,marker,*digest(marker),marker,exact,true,true));
+        token_review::ReceiveLinkIntent linkMarker;
+        linkMarker.root=marker.root;linkMarker.root.identity.request_id=*requestId+2;
+        linkMarker.root.identity.nonce="4";linkMarker.root.gas_limit=kPrivateVerifyGas+100;
+        linkMarker.holder=request.token_private_recipient;linkMarker.definition=request.token_definition;
+        linkMarker.holder_default_state_hash=value('7');linkMarker.definition_state_hash=value('8');linkMarker.verified_head=value('9');
+        linkMarker.trust=i.trust;linkMarker.accepts_linkage=true;
+        const auto initPlan=buildTokenInitializationPlan(linkMarker.holder,linkMarker.definition,linkMarker.root.identity.program);
+        assert(initPlan);linkMarker.root.identity.instruction_hex=loaderBytesHex(initPlan->message);
+        ReceiveLinkFreshQuote linkQuote{{linkMarker.root.identity,10,90,200,"100","150",true,true,true,true},
+            true,true,true,true,true,true};
+        assert(recordAttempt(dir,linkMarker,*digest(linkMarker),linkMarker,linkQuote,true,true));
+        const auto holderName=receiveLinkHolderAttemptName(linkMarker);
+        assert(holderName&&std::filesystem::exists(markerDir/(*holderName)));
+        assert(noTokenAttemptForRequest(dir,*requestId));
+        assert(!noTokenAttemptForRequest(dir,linkMarker.root.identity.request_id));
+        auto wrongName=markerDir/(value('9')+".json");
+        std::filesystem::rename(markerDir/(*holderName),wrongName);
+        assert(!noTokenAttemptForRequest(dir,*requestId));
+        std::filesystem::rename(wrongName,markerDir/(*holderName));
         TransactionState restart;restart.initialize(dir);
         assert(restart.recoverKeylessForeignPreview(*requestId,request.wallet_storage_path,request.program_zone_id));
         assert(restart.find(*requestId)->status==TransactionRequestStatus::Pending);
         assert(!restart.find(*requestId)->private_token_preview&&!restart.find(*requestId)->initial_fee_check_unverified);
+        assert(restart.beginOwnedPrivatePreview(*requestId));
+        // A quote has the exact stock six-key shape but unusable fee details;
+        // the durable phase and marker absence prove no dispatch.
+        auto dry=failure;dry["success"]=true;dry["is_dry_run"]=true;dry["error"]="";
+        dry["dry_run"]=nlohmann::json::object();dry["fee"]=nlohmann::json::object();
+        assert(keylessPublicForeignPreviewFailure(*restart.find(*requestId),dry.dump()));
+        for(const auto& key:{"is_dry_run","dry_run","fee","error","tx_hash"}){
+            auto inconsistent=dry;inconsistent[key]="invalid";
+            assert(!keylessPublicForeignPreviewFailure(*restart.find(*requestId),inconsistent.dump()));
+        }
+        assert(restart.markIndeterminate(*requestId,dry.dump(),true));
+        assert(std::string(restart.keylessForeignPreviewRecoveryBlocker(*requestId,request.wallet_storage_path,request.program_zone_id))=="preview_recovery_pending");
+        assert(restart.recoverKeylessForeignPreview(*requestId,request.wallet_storage_path,request.program_zone_id));
         assert(restart.beginOwnedPrivatePreview(*requestId));
         auto unexpected=failure;unexpected["tx_hash"]=value('a');
         assert(!keylessPublicForeignPreviewFailure(*restart.find(*requestId),unexpected.dump()));
@@ -158,12 +190,14 @@ int main() {
     assert(restored->beginOwnedPrivatePreview(*req));
     auto interrupted=transactionStoreFromJsonString(transactionStoreToJsonString(*restored));
     assert(interrupted&&interrupted->markIndeterminate(*req,kRecoveredAfterRestart));
+    assert(!interrupted->recoverKeylessForeignPreview(*req));
     assert(!interrupted->completeOwnedPrivatePreview(*req)&&!interrupted->beginForeignPrivateExecution(*req,i,*approval));
     assert(restored->completeOwnedPrivatePreview(*req));
     assert(restored->beginOwnedPrivatePreview(*req));
     assert(restored->beginForeignPrivateExecution(*req,i,*approval));
     auto restarted=transactionStoreFromJsonString(transactionStoreToJsonString(*restored));
     assert(restarted&&restarted->markIndeterminate(*req,kRecoveredAfterRestart));
+    assert(!restarted->recoverKeylessForeignPreview(*req));
     assert(!restarted->beginForeignPrivateExecution(*req,i,*approval));
     assert(!restarted->beginProgramExecution(*req,i.root,*approval));
     p.native_claim_count=5; p.native_claim_amount="1"; assert(!digest(p));

@@ -9707,6 +9707,19 @@ std::string FieldWalletModule::wallet_list_transactions()
                 request=transaction_state_.find(request.id).value_or(request);
         }
         nlohmann::json summary = field::walletRequestSummary(request);
+        // Redacted local explanation only: no raw result, receive request,
+        // account secret or marker contents leave this trusted UI response.
+        if(summary.value("initialFeeCheckUnverified",false)&&field::keylessPublicForeignPreview(request)){
+            const auto zone=providerGrantZone();
+            const char* reason="preview_scope_unverified";
+            if(wallet_open_&&!sync_incomplete_&&!zone_bound_pending_reopen_&&
+               walletRuntime().lez_core.hasWalletLock()&&account_persistence_.read().verified){
+                field::ExclusiveOperation exclusive(transaction_state_);
+                if(exclusive.acquired()&&wallet_scope==activeWalletScope()&&zone==providerGrantZone())
+                    reason=transaction_state_.keylessForeignPreviewRecoveryBlocker(request.id,wallet_scope,zone);
+            }
+            summary["previewRecoveryBlocker"]=reason;
+        }
         // Persisted, scope-checked receipt evidence is presentation only.
         if (const auto receipt=field::recordedSequencerReceipt(request,providerGrantZone())) {
             summary["outcome"]=(*receipt)["success"]==true?"applied":"reverted";

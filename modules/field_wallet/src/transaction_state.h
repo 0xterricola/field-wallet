@@ -661,6 +661,22 @@ public:
         });
     }
 
+    // Trusted local presentation only. The caller must hold the wallet
+    // lease and exclusive operation; this reads no network or wallet keys.
+    const char* keylessForeignPreviewRecoveryBlocker(uint64_t id,const std::string& scope,const std::string& zone) const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto q=store_.find(id);
+        if(!q||scope.empty()||zone.empty()||q->wallet_storage_path!=scope||q->program_zone_id!=zone)
+            return "preview_scope_unverified";
+        if(unsafe_||unmatched_quarantine_||!quarantined_.empty())return "preview_quarantine";
+        if(!keylessPublicForeignPreview(*q)||!q->private_token_preview||!q->initial_fee_check_unverified||
+           q->status!=TransactionRequestStatus::Indeterminate)return "preview_phase_unverified";
+        if(!recoverableKeylessForeignPreview(*q))return "preview_result_unverified";
+        if(!token_review::noTokenAttemptForRequest(std::filesystem::path(scope).parent_path(),id))
+            return "preview_attempt_unverified";
+        return "preview_recovery_pending";
+    }
+
     bool recoverKeylessForeignPreview(uint64_t id,const std::string& scope,const std::string& zone){
         return persistMutation([&](TransactionRequestStore& store){
             if(unsafe_||unmatched_quarantine_||!quarantined_.empty()||scope.empty()||zone.empty())return false;

@@ -3032,6 +3032,28 @@ Item {
             } finally {fakeBackend.walletTransactionsJson="[]"}
         }
 
+        function test_previewRecoveryInvestigationReportsOnlySafeReason() {
+            var row=activityEntry(71,"indeterminate","",false)
+            row.initialFeeCheckUnverified=true
+            var reasons=[
+                ["preview_scope_unverified","wallet or zone"],
+                ["preview_quarantine","recovery evidence"],
+                ["preview_phase_unverified","initial unsigned check"],
+                ["preview_result_unverified","recognized unsigned check"],
+                ["preview_attempt_unverified","local attempt records"],
+                ["preview_recovery_pending","not been saved"]]
+            for (var pair of reasons) {
+                row.previewRecoveryBlocker=pair[0]
+                var explanation=view.activityInvestigationText(row)
+                verify(explanation.indexOf("#71")>=0)
+                verify(explanation.indexOf(pair[1])>=0)
+                verify(explanation.indexOf("Do not retry or resend")>=0)
+            }
+            row.previewRecoveryBlocker="untrusted string"
+            verify(view.activityInvestigationText(row).indexOf("untrusted string")<0)
+            compare(fakeBackend.polledRequest,"")
+        }
+
         function test_receiptOutcomeDisplaysFeeWithoutClaimingFinality() {
             var h="ab".repeat(32)
             var entry=activityEntry(1,"applied",h,false)

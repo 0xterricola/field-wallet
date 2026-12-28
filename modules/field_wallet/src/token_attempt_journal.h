@@ -61,6 +61,16 @@ inline std::optional<std::string> attemptName(const T& i)
     return attemptNameForIdentity(i.root.identity);
 }
 
+// Receive-link setup additionally reserves the holder independent of payer.
+// Keep exactly one shared derivation for reservation and recovery inventory.
+inline std::optional<std::string> receiveLinkHolderAttemptName(const ReceiveLinkIntent& i){
+    if(!canonicalTerms(i))return std::nullopt;
+    const auto& id=i.root.identity;
+    const nlohmann::json key={{"wallet",id.wallet_scope_hash},{"zone",id.zone},{"holder",i.holder}};
+    std::string domain="Field/token-receive-link-holder/v1";domain.push_back('\0');
+    return sha256Hex(domain+key.dump())+".json";
+}
+
 inline bool ownerOnly(const durable_detail::Fd& fd, bool directory)
 {
     struct stat st{};
@@ -218,8 +228,11 @@ inline bool noTokenAttemptForRequest(const std::filesystem::path& path,uint64_t 
                 return intent&&token_review::digest(*intent)==digest&&attemptName(*intent)==name;
             };
             const auto& review=j["review"];
+            const auto link=parseReceiveLinkTerms(review);
+            const bool validLink=matches(link)||(link&&token_review::digest(*link)==digest&&
+                receiveLinkHolderAttemptName(*link)==name);
             if(!matches(parseTerms(review))&&!matches(parseOwnedPrivateTerms(review))&&
-               !matches(parseForeignPrivateTerms(review))&&!matches(parseReceiveLinkTerms(review))&&
+               !matches(parseForeignPrivateTerms(review))&&!validLink&&
                !matches(parseAssociatedTerms(review))&&!matches(parseAssociatedPrivateTerms(review)))return false;
             markers.emplace(name,digest);
         }
@@ -268,11 +281,8 @@ try {
         // A holder initialization is also single-attempt across public payers.
         // Reserve holder first; a crash/failure before the payer record is
         // deliberately indeterminate, not permission to initialize again.
-        const auto& id=review.root.identity;
-        const auto holder_key=nlohmann::json{{"wallet",id.wallet_scope_hash},{"zone",id.zone},{"holder",review.holder}};
-        std::string domain="Field/token-receive-link-holder/v1";domain.push_back('\0');
-        const auto holder_name=sha256Hex(domain+holder_key.dump())+".json";
-        if(!createTokenRecord(dir,holder_name,*record))return false;
+        const auto holder_name=receiveLinkHolderAttemptName(review);
+        if(!holder_name||!createTokenRecord(dir,*holder_name,*record))return false;
     }
     return createTokenRecord(dir,*name,*record);
 } catch(const std::exception&) { return false; }

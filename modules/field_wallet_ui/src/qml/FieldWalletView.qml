@@ -2330,6 +2330,16 @@ Rectangle {
             : "Field has no verified transaction hash for this request."
         if (isTxHash(entry.unverifiedTxHash))
             evidence += " A possible hash was recorded, but it is not verified."
+        const previewReasons={
+            preview_scope_unverified:"The current wallet or zone could not be verified for draft recovery.",
+            preview_quarantine:"Local transaction recovery evidence is unresolved.",
+            preview_phase_unverified:"The saved record does not confirm that the initial unsigned check completed.",
+            preview_result_unverified:"The saved fee result does not match a recognized unsigned check.",
+            preview_attempt_unverified:"The local attempt records do not prove that submission was never attempted.",
+            preview_recovery_pending:"The draft recovery has not been saved successfully."
+        }
+        const reason=previewReasons[entry.previewRecoveryBlocker]
+        if(reason) evidence += " Request #" + String(entry.requestId) + ": " + reason
         return evidence + " Field cannot check a receipt without a verified hash. The request remains unresolved. Do not retry or resend."
     }
     function activityHasReceiptBlock(entry) {

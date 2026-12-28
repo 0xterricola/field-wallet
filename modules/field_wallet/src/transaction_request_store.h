@@ -239,16 +239,20 @@ inline bool keylessPublicForeignPreview(const TransactionRequest& q){
        ((q.token_route==token_review::kAssociatedForeignPrivateRoute&&associatedPrivateTokenRequest(q))||
         (q.token_route==token_review::kForeignPublicSource&&foreignPrivateTokenRequest(q)));
 }
-// Recognize only an exact, categorical, no-hash error from the keyless
-// adapter. Unexpected result shapes, generic internal/poisoned errors, and
-// any hash remain indeterminate. The legacy status code labels are pinned.
+// Recognize only the exact no-hash result envelope from the keyless adapter:
+// either a known categorical refusal or a successful dry quote that could not
+// be used as a fee review. This releases the preview marker, NOT the fee review.
+// Unexpected result shapes, generic internal/poisoned errors, and any hash
+// remain indeterminate. The legacy status code labels are pinned.
 inline bool keylessPublicForeignPreviewFailure(const TransactionRequest& q,const std::string& payload)try{
     if(!keylessPublicForeignPreview(q))return false;
     const auto r=nlohmann::json::parse(payload,nullptr,false);
-    if(!r.is_object()||r.size()!=6||!r.contains("success")||r["success"]!=false||
-       !r.contains("tx_hash")||r["tx_hash"]!=""||!r.contains("is_dry_run")||r["is_dry_run"]!=false||
-       !r.contains("dry_run")||!r["dry_run"].is_null()||!r.contains("fee")||!r["fee"].is_null()||
-       !r.contains("error")||!r["error"].is_string())return false;
+    if(!r.is_object()||r.size()!=6||!r.contains("success")||!r["success"].is_boolean()||
+       !r.contains("tx_hash")||r["tx_hash"]!=""||!r.contains("is_dry_run")||!r["is_dry_run"].is_boolean()||
+       !r.contains("dry_run")||!r.contains("fee")||!r.contains("error")||!r["error"].is_string())return false;
+    if(r["success"]==true)return r["is_dry_run"]==true&&r["dry_run"].is_object()&&
+        r["fee"].is_object()&&r["error"]=="";
+    if(r["is_dry_run"]!=false||!r["dry_run"].is_null()||!r["fee"].is_null())return false;
     const auto prefix=q.token_route==token_review::kAssociatedForeignPrivateRoute?
         std::string("associated private token result: "):std::string("async token result: ");
     const auto error=r["error"].get<std::string>();

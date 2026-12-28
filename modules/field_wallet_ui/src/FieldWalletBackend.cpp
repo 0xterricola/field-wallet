@@ -4818,6 +4818,13 @@ std::optional<QJsonArray> verifiedWalletTransactions(const QJsonArray& requests)
             (phase.toBool() && (outcome != QStringLiteral("indeterminate") || !hash.isEmpty()))))
             return std::nullopt;
         shown.insert(QStringLiteral("initialFeeCheckUnverified"), phase.toBool());
+        static const QStringList kPreviewRecoveryBlockers={
+            QStringLiteral("preview_scope_unverified"),QStringLiteral("preview_quarantine"),
+            QStringLiteral("preview_phase_unverified"),QStringLiteral("preview_result_unverified"),
+            QStringLiteral("preview_attempt_unverified"),QStringLiteral("preview_recovery_pending")};
+        const auto previewBlocker=r.value(QStringLiteral("previewRecoveryBlocker")).toString();
+        if(phase.toBool()&&kPreviewRecoveryBlockers.contains(previewBlocker))
+            shown.insert(QStringLiteral("previewRecoveryBlocker"),previewBlocker);
         const QJsonValue payer = r.value(QStringLiteral("feePayer"));
         if (!payer.isUndefined()) {
             const QString text = payer.toString();

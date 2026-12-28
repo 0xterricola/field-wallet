@@ -82,6 +82,11 @@ int main()
     assert(previewStore.recoverKeylessForeignPreview(*previewId));
     assert(previewStore.find(*previewId)->status==TransactionRequestStatus::Pending);
     assert(previewStore.beginOwnedPrivatePreview(*previewId));
+    auto dry=failure;dry["success"]=true;dry["is_dry_run"]=true;dry["error"]="";
+    dry["dry_run"]=nlohmann::json::object();dry["fee"]=nlohmann::json::object();
+    assert(previewStore.markIndeterminate(*previewId,dry.dump(),true));
+    assert(previewStore.recoverKeylessForeignPreview(*previewId));
+    assert(previewStore.beginOwnedPrivatePreview(*previewId));
     assert(previewStore.beginAssociatedPrivateExecution(*previewId,foreign,*digest(foreign)));
     assert(previewStore.markIndeterminate(*previewId,failure.dump(),true));
     assert(!previewStore.recoverKeylessForeignPreview(*previewId)); // actual execution never reset
