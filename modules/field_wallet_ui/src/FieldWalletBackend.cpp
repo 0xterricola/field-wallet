@@ -410,6 +410,12 @@ FieldWalletBackend::FieldWalletBackend(
             });
         }
     });
+    for(auto signal : {&FieldWalletBackend::accountBusyChanged,
+                       &FieldWalletBackend::walletBusyChanged,
+                       &FieldWalletBackend::walletSwitchBusyChanged})
+        connect(this,signal,this,[this]{maybeStartAccountDisplay();});
+    connect(this,&FieldWalletBackend::trackedAssetsLoadedChanged,this,
+            [this]{maybeStartDashboardReadiness();});
     connect(this, &FieldWalletBackend::accountIdChanged, this, [this] {
         ++m_executionStatusGeneration;
         if (!m_autoSyncInFlight && !m_foregroundActive)
@@ -609,6 +615,9 @@ QString FieldWalletBackend::ping()
 
 void FieldWalletBackend::clearAccountData()
 {
+    m_accountDisplayPending=false;
+    m_dashboardReadinessPending=false;
+    m_dashboardLoadTimer.invalidate();
     ++m_requestContextGeneration;
     setApprovalTransactionsJson(QStringLiteral("[]"));
     setApprovalSubmitting(false);
@@ -1062,6 +1071,7 @@ void FieldWalletBackend::loadAccountsAndBalance(
     const QString& preferredAccountId)
 {
     clearAccountData();
+    m_dashboardLoadTimer.start();
     refreshExecutionAvailability();
 
     const QString accountsRaw =
@@ -1218,8 +1228,33 @@ void FieldWalletBackend::loadAccountsAndBalance(
 
     setWalletError(QString());
 
-    // After creation, restoration, unlocking, selection and manual refresh,
-    // which all reload the inventory here (candidate).
+    // The selected account's fresh token reads are dashboard-critical.
+    // Other public accounts' first-credit/readiness checks are not. Queue
+    // those only after the selected account has a terminal display outcome.
+    qInfo()<<"FIELD-DASHBOARD-PERF native/inventory ms"<<m_dashboardLoadTimer.elapsed();
+    m_accountDisplayPending=true;
+    maybeStartAccountDisplay();
+}
+
+void FieldWalletBackend::maybeStartAccountDisplay()
+{
+    if(!m_accountDisplayPending||walletBusy()||accountBusy()||walletSwitchBusy()||
+        m_autoSyncInFlight||m_autoSyncAwaitingStatus||walletState()!="open"||
+        !accountsLoaded()||accountId().isEmpty())return;
+    m_accountDisplayPending=false;
+    m_dashboardReadinessPending=true;
+    refreshTrackedAssets();
+    maybeStartDashboardReadiness();
+}
+
+void FieldWalletBackend::maybeStartDashboardReadiness()
+{
+    if(!m_dashboardReadinessPending||!trackedAssetsLoaded())return;
+    m_dashboardReadinessPending=false;
+    if(m_dashboardLoadTimer.isValid()){
+        qInfo()<<"FIELD-DASHBOARD-PERF selected assets ms"<<m_dashboardLoadTimer.elapsed();
+        m_dashboardLoadTimer.invalidate();
+    }
     refreshAccountReadiness();
 }
 
@@ -2678,8 +2713,6 @@ void FieldWalletBackend::refreshAssets()
     setAccountBusy(true);
     loadAccountsAndBalance(accountId());
     setAccountBusy(false);
-    if (walletError().isEmpty())
-        refreshTrackedAssets();
 }
 
 void FieldWalletBackend::syncPrivateBalance()
@@ -2757,10 +2790,6 @@ void FieldWalletBackend::continuePrivateScan(quint64 generation, QString account
             setAccountBusy(false);
             setPrivateScanInFlight(false);
             setPrivateScanProgressJson(QString());
-            if(matches&&complete)QTimer::singleShot(0,this,[this,generation,storage,account]{
-                if(generation==m_autoSyncGeneration&&storagePath()==storage&&accountId()==account)
-                    refreshTrackedAssets();
-            });
             QTimer::singleShot(0, this, [this] { refreshExecutionAvailability(); });
             scheduleAutoSync(m_autoSyncAwaitingStatus ? 60000 : 5 * 60 * 1000);
         }, Timeout(150 * 1000));
@@ -6208,7 +6237,7 @@ void FieldWalletBackend::refreshTrackedAssets()
 // Resolve a bounded batch under the core's exclusive read operation, rather
 // than repeating program evidence and head checks for each tracked asset.
 void FieldWalletBackend::resolveTrackedAsset(
-    quint64 generation, QString storage, QString account, int index)
+    quint64 generation, QString storage, QString account, int index, unsigned retry)
 {
     const QString kind = accountKind();
     const auto current = [this, generation, storage, account, kind]() {
@@ -6232,13 +6261,20 @@ void FieldWalletBackend::resolveTrackedAsset(
     const auto input = compactJson(definitions);
     m_logos->field_wallet.wallet_discover_tokensAsyncResult(
         account, input,
-        [this, current, generation, storage, account, index, end, definitions, kind](
+        [this, current, generation, storage, account, index, end, definitions, kind, retry](
             logos::AsyncResult<QString> outcome) {
             if (!current())
                 return;
             QJsonObject envelope;
-            const auto verified = outcome.ok() && parseLogged("discover_tokens", outcome.value, envelope)
-                && envelope.value(QStringLiteral("ok")) == QJsonValue(true)
+            const auto readable=outcome.ok()&&parseLogged("discover_tokens",outcome.value,envelope);
+            if(readable&&envelope.value("ok")==QJsonValue(false)
+                &&envelope.value("code")==QJsonValue("operation_in_progress")&&retry<4){
+                QTimer::singleShot(250<<retry,this,[this,current,generation,storage,account,index,retry]{
+                    if(current())resolveTrackedAsset(generation,storage,account,index,retry+1);
+                });
+                return;
+            }
+            const auto verified = readable&&envelope.value(QStringLiteral("ok")) == QJsonValue(true)
                 && envelope.value(QStringLiteral("results")).isArray();
             const auto results = envelope.value(QStringLiteral("results")).toArray();
             QJsonArray assets = QJsonDocument::fromJson(trackedAssetsJson().toUtf8()).array();
@@ -6423,13 +6459,8 @@ void FieldWalletBackend::refreshAccountReadiness()
                 m_readinessAccounts.insert(id, entry);
                 publishAccountReadiness();
 
-                // Once every public account has answered, the selected
-                // account's tracked tokens are resolved (candidate).
-                for (const auto& value : m_readinessAccounts)
-                    if (value.toObject().value(QStringLiteral("state")).toString() ==
-                        QStringLiteral("checking"))
-                        return;
-                refreshTrackedAssets();
+                // Account readiness is advisory Send/Receive guidance.
+                // It never delays fresh selected-account asset display.
             },
             Timeout(60000));
     }

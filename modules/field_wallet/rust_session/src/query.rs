@@ -18,6 +18,51 @@ impl FieldSession {
             else {w.get_account_private(id)}.ok_or(SessionError::AccountNotFound)
         })
     }
+    /// Display-only parallel public RPC reads on the existing session and
+    /// configured sequencer. Never query an owned private account as public.
+    /// No writes, signing, proof generation or wallet sync.
+    pub(crate) fn public_display_accounts(&self, ids:&[AccountId])->Result<(u64,[u8;32],Vec<Option<Account>>),SessionError>{
+        if ids.is_empty()||ids.len()>24{return Err(SessionError::Serialization);}
+        self.use_core(|w| {
+            if ids.iter().any(|id|w.storage().key_chain().private_account(*id).is_some()){
+                return Err(SessionError::Serialization);
+            }
+            let w=&*w;
+            self.runtime.block_on(async {
+                // One coherent observation window. Read the initial block
+                // concurrently with artifacts, then re-read that block and
+                // tip. No snapshot if a block or same-height fork intervened.
+                // One retry at a changed head, never indefinite.
+                for _ in 0..2 {
+                    let height=w.get_last_block_id().await.map_err(|_|SessionError::Network)?;
+                    if height==0{return Err(SessionError::Network);}
+                    let gather=async {
+                        let mut out=Vec::with_capacity(ids.len());
+                        for chunk in ids.chunks(8){
+                            let read=|i:usize|async move {
+                                let id=*chunk.get(i)?;
+                                Some(w.get_account_public(id).await.ok().flatten())
+                            };
+                            let (a,b,c,d,e,f,g,h)=tokio::join!(read(0),read(1),read(2),read(3),read(4),read(5),read(6),read(7));
+                            out.extend([a,b,c,d,e,f,g,h].into_iter().flatten());
+                        }
+                        out
+                    };
+                    let (before,out)=tokio::join!(w.get_block(height),gather);
+                    let before=before.map_err(|_|SessionError::Network)?.ok_or(SessionError::Network)?;
+                    let (tip,after)=tokio::join!(w.get_last_block_id(),w.get_block(height));
+                    let after=after.map_err(|_|SessionError::Network)?.ok_or(SessionError::Network)?;
+                    if before.header.block_id!=height||after.header.block_id!=height||
+                        before.header.hash!=after.header.hash||tip.map_err(|_|SessionError::Network)?!=height||
+                        w.get_last_block_id().await.map_err(|_|SessionError::Network)?!=height{
+                        continue;
+                    }
+                    return Ok((height,before.header.hash.0,out));
+                }
+                Err(SessionError::Network)
+            })
+        })
+    }
     pub(crate) fn balance(&self,id:AccountId,public:bool)->Result<u128,SessionError>{
         self.use_core(|w| {
             if public {self.runtime.block_on(w.get_account_balance(id)).map_err(|_|SessionError::Network)}

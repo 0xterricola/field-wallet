@@ -83,6 +83,47 @@ pub unsafe extern "C" fn field_session_free_account(out:*mut AccountSnapshot){
         for a in rows.iter(){if !a.data.is_null(){let mut bytes=unsafe{Box::from_raw(ptr::slice_from_raw_parts_mut(a.data,a.len))};bytes.zeroize();}}
     }*o=AccountSnapshot{actors:ptr::null_mut(),count:0,nonce:[0;16]};}
 }
+// Compact JSON shaped exactly like the existing C++ public account read.
+// All strings are hex or decimal digits. Bounded per-account and aggregate
+// input/output; an omitted result does not prove account absence.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn field_session_public_display_accounts(
+    p:*const FieldSession,ids:*const [u8;32],count:usize,out:*mut *mut c_char)->Status{
+    boundary(|| unsafe {
+        use std::fmt::Write;
+        let out=out.as_mut().ok_or(Status::InvalidInput)?;*out=ptr::null_mut();
+        if ids.is_null()||count==0||count>24{return Err(Status::InvalidInput);}
+        let ids:Vec<_>=std::slice::from_raw_parts(ids,count).iter().copied().map(AccountId::new).collect();
+        let (height,hash,accounts)=session(p)?.public_display_accounts(&ids)?;
+        if accounts.len()!=ids.len(){return Err(Status::Serialization);}
+        let mut json=String::from("{");
+        for(id,account)in ids.iter().zip(accounts){
+            let Some(account)=account else{continue};
+            if account.data.actor_states.len()>256{continue;}
+            let mut size=0usize;
+            let mut rows=String::new();
+            let mut too_large=false;
+            for(program,actor)in account.data.actor_states{
+                let data=actor.to_vec();
+                if data.len()>512*1024-size{too_large=true;break;}
+                size+=data.len();
+                if !rows.is_empty(){rows.push(',');}
+                write!(&mut rows,"{{\"program\":\"{}\",\"data\":\"{}\"}}",
+                    hex::encode(program.value()),hex::encode(data)).map_err(|_|Status::Serialization)?;
+            }
+            if too_large{continue;}
+            if json.len()+rows.len()>16*1024*1024{return Err(Status::Serialization);}
+            if json.len()>1{json.push(',');}
+            write!(&mut json,"\"{}\":{{\"nonce\":\"{}\",\"actor_states\":[{}]}}",
+                hex::encode(id.value()),account.nonce.0,rows).map_err(|_|Status::Serialization)?;
+        }
+        json.push('}');
+        let envelope=format!("{{\"height\":{},\"hash\":\"{}\",\"accounts\":{}}}",
+            height,hex::encode(hash),json);
+        *out=CString::new(envelope).map_err(|_|Status::Serialization)?.into_raw();
+        Ok(())
+    })
+}
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn field_session_balance(p:*const FieldSession,id:*const [u8;32],is_public:bool,out:*mut [u8;16])->Status{
     boundary(|| unsafe{let out=out.as_mut().ok_or(Status::InvalidInput)?;*out=[0;16];

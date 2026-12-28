@@ -46,6 +46,7 @@ FieldSessionStatus field_session_accounts(const FieldSession*,FieldAccountList*)
 void field_session_free_accounts(FieldAccountList*);
 FieldSessionStatus field_session_account(const FieldSession*,const uint8_t (*)[32],bool,FieldAccountSnapshot*);
 void field_session_free_account(FieldAccountSnapshot*);
+FieldSessionStatus field_session_public_display_accounts(const FieldSession*,const uint8_t (*)[32],size_t,char**);
 FieldSessionStatus field_session_balance(const FieldSession*,const uint8_t (*)[32],bool,uint8_t (*)[16]);
 FieldSessionStatus field_session_height(const FieldSession*,bool,uint64_t*);
 FieldSessionStatus field_session_sync(const FieldSession*,uint64_t);

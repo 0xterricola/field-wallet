@@ -3366,6 +3366,24 @@ private slots:
         drainTokens();
     }
 
+    void selectedTrackedAssetsLoadBeforeOtherAccountReadiness() {
+        const QString definition(64,'2');
+        auto& st=account_test::state;
+        FieldWalletBackend backend;
+        backend.refreshWallet();account_test::finishAllReadiness();
+        track(backend,publicId,definition,tokenReply(publicId,definition,"initialized","42"));
+        st.readinessRequests.clear();st.pendingReadiness.clear();
+        backend.refreshWallet();
+        QVERIFY(!backend.trackedAssetsLoaded());
+        QVERIFY(st.readinessRequests.isEmpty());
+        QVERIFY(!st.pendingTokenDiscovery.empty());
+        drainTokens();
+        QVERIFY(backend.trackedAssetsLoaded());
+        QCOMPARE(trackedView(backend).at(0).toObject().value("balanceRaw").toString(),QString("42"));
+        QCOMPARE(st.readinessRequests,QStringList{publicId});
+        account_test::finishAllReadiness();
+    }
+
     void associatedTokenDiscoveryAndRecipientAreScopedAndNeverImplicit() {
         const QString testnet="52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb";
         const QString program="d7938095a321baf0b3acfd5837434c0694e32afeb3a948f1725fe3215997d6c9";

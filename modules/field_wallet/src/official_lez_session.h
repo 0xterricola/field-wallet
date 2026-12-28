@@ -319,6 +319,40 @@ public:
         return {code,std::move(result)};
     }
 
+    struct DisplayPublicSnapshot {
+        uint64_t height;
+        std::string hash;
+        std::map<std::string,std::string> accounts;
+    };
+    std::optional<DisplayPublicSnapshot> displayPublicAccounts(const std::vector<std::string>& ids){
+        std::lock_guard guard(mutex_);
+        if(!leaseUsableLocked()||ids.empty()||ids.size()>24)return {};
+        std::vector<FfiBytes32> raw_ids(ids.size());
+        static_assert(sizeof(FfiBytes32)==32);
+        for(size_t i=0;i<ids.size();++i)
+            if(!marshalling::hexToBytes32(ids[i],&raw_ids[i]))return {};
+        char* raw=nullptr;
+        const auto code=field_session_public_display_accounts(handle_,
+            reinterpret_cast<const uint8_t (*)[32]>(raw_ids.data()),raw_ids.size(),&raw);
+        struct Free{char* p;~Free(){field_session_free_string(p);}} free{raw};
+        if(code!=FIELD_SESSION_SUCCESS||!raw)return {};
+        const auto doc=nlohmann::json::parse(raw,nullptr,false);
+        if(!doc.is_object()||!doc.contains("height")||!doc["height"].is_number_unsigned()||
+            !doc.contains("hash")||!doc["hash"].is_string()||!doc.contains("accounts")||!doc["accounts"].is_object())return {};
+        const auto height=doc["height"].get<uint64_t>();
+        const auto hash=doc["hash"].get<std::string>();
+        const auto& values=doc["accounts"];
+        if(!height||!field::detail::isLowerHexString(hash,64)||values.size()>ids.size())return {};
+        std::map<std::string,std::string> result;
+        for(auto it=values.begin();it!=values.end();++it){
+            if(std::find(ids.begin(),ids.end(),it.key())==ids.end()||!it.value().is_object())return {};
+            auto value=it.value().dump();
+            if(value.size()>1200*1024||!field::isLezPublicAccountJson(value))continue;
+            result.emplace(it.key(),std::move(value));
+        }
+        return DisplayPublicSnapshot{height,hash,std::move(result)};
+    }
+
     std::optional<std::pair<uint64_t,std::string>> displayHeadIdentity() {
         std::lock_guard guard(mutex_);
         if(!leaseUsableLocked())return std::nullopt;

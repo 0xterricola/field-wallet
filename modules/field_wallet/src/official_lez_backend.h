@@ -186,6 +186,7 @@ public:
     std::int64_t get_last_synced_block(logos::CallError* err=nullptr,int=0){return height(true,err);}
     std::int64_t sync_to_block(std::int64_t block,logos::CallError* err=nullptr,int=0){clear(err);if(block<0)return FfiOperationError_InvalidArgument;return session_.syncTo(static_cast<std::uint64_t>(block));}
     auto displayHeadIdentity(){return session_.displayHeadIdentity();}
+    auto displayPublicAccounts(const std::vector<std::string>& ids){return session_.displayPublicAccounts(ids);}
     std::string get_fee_state(logos::CallError* err=nullptr,int=0){
         clear(err);auto r=session_.feeState();if(!r.ok()){fail(err,r.error);return {};}
         return marshalling::feeStateToJson(r.value).dump();

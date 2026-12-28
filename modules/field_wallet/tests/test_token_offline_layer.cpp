@@ -615,6 +615,38 @@ LOGOS_TEST(tracked_token_batch_is_bounded_readonly_and_rechecks_head)
         LOGOS_ASSERT_TRUE(body.find(forbidden)==std::string::npos);
 }
 
+LOGOS_TEST(display_batch_public_samples_are_ephemeral_and_detect_external_reads)
+{
+    using Cache=field::DisplayProgramEvidenceCache;
+    Cache cache;
+    const Cache::Anchor before{"scope",std::string(64,'a'),std::string(64,'b'),20};
+    cache.begin(before);
+    cache.primeBatch({{"definition","current data"},{"segment","program evidence"}});
+    LOGOS_ASSERT_TRUE(cache.batchSelfContained());
+    LOGOS_ASSERT_EQ(cache.batchPublic("definition").value_or(""),"current data");
+    int fetched=0;
+    const auto fetch=[&](const std::string&)->std::optional<std::string>{++fetched;return "new evidence";};
+    LOGOS_ASSERT_EQ(cache.read("segment",fetch).value_or(""),"program evidence");
+    LOGOS_ASSERT_EQ(fetched,0);
+    LOGOS_ASSERT_TRUE(cache.batchSelfContained());
+    LOGOS_ASSERT_EQ(cache.read("other",fetch).value_or(""),"new evidence");
+    LOGOS_ASSERT_EQ(fetched,1);
+    LOGOS_ASSERT_FALSE(cache.batchSelfContained());
+    auto changed=before;changed.height++;
+    LOGOS_ASSERT_FALSE(cache.finish(changed));
+    cache.begin(changed);
+    LOGOS_ASSERT_FALSE(cache.batchPublic("definition").has_value());
+    LOGOS_ASSERT_EQ(cache.read("segment",fetch).value_or(""),"new evidence");
+    LOGOS_ASSERT_EQ(fetched,2);
+    LOGOS_ASSERT_TRUE(cache.finish(changed));
+    cache.begin(changed);
+    cache.primeBatch({{"definition","new data"}});
+    LOGOS_ASSERT_TRUE(cache.batchPublic("definition").has_value());
+    LOGOS_ASSERT_TRUE(cache.finish(changed));
+    cache.begin(changed);
+    LOGOS_ASSERT_FALSE(cache.batchPublic("definition").has_value());
+}
+
 LOGOS_TEST(display_program_cache_reuses_only_same_verified_head_and_refuses_moved_snapshot)
 {
     using Cache=field::DisplayProgramEvidenceCache;

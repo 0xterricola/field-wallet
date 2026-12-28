@@ -10,6 +10,7 @@
 #include <QJsonObject>
 #include <QString>
 #include <QTimer>
+#include <QElapsedTimer>
 
 #include <memory>
 
@@ -283,6 +284,11 @@ private:
                                   const QString& initialKey, const QString& code);
     void publishReceivePrivateKeys(const QString& accountId, const QString& state,
                                    const QString& shareText, const QString& code);
+    bool m_accountDisplayPending=false;
+    bool m_dashboardReadinessPending=false;
+    QElapsedTimer m_dashboardLoadTimer;
+    void maybeStartAccountDisplay();
+    void maybeStartDashboardReadiness();
     quint64 m_assetRefreshGeneration = 0;
     quint64 m_autoTrackGeneration = 0;
     bool m_autoTrackInFlight = false;
@@ -294,7 +300,7 @@ private:
     void forgetPendingTokenTracking(const QString& wallet,const QString& account,const QString& entry);
     void clearTokenViews();
     void resolveTrackedAsset(quint64 generation, QString storage,
-                             QString account, int index);
+                             QString account, int index, unsigned retry=0);
 
     quint64 m_historyRefreshGeneration = 0;
     void refreshWalletTransactionsAndPoll(qulonglong autoPollId);
