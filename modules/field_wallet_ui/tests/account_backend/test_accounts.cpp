@@ -3170,6 +3170,74 @@ private slots:
         QCOMPARE(trackedView(backend).size(), 0);
     }
 
+    void scopedAssetsRefreshPendingDoesNotClearContextOrPermitCompetingRead() {
+        auto& st=account_test::state;
+        st.inventories[st.storage].append(account_test::account(privateId,"private"));
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+        const auto inventory=backend.accountsJson(),oldBalance=backend.balanceRaw();
+        st.deferBalance=true;
+        st.balanceReply=account_test::encode({{"ok",true},{"accountId",publicId},{"accountKind","public"},{"balance","17"}});
+        backend.refreshAssets();
+        QVERIFY(backend.assetsRefreshInFlight());
+        QVERIFY(backend.accountBusy());
+        QCOMPARE(backend.accountId(),publicId);
+        QCOMPARE(backend.accountsJson(),inventory);
+        QCOMPARE(backend.balanceRaw(),oldBalance);
+        backend.refreshTrackedAssets();
+        backend.selectAccount(privateId);
+        QCOMPARE(backend.accountId(),publicId);
+        QVERIFY(bool(st.pendingBalance));
+        auto reply=std::move(st.pendingBalance);reply();
+        QVERIFY(!backend.accountBusy());
+        QCOMPARE(backend.balanceRaw(),QString("17"));
+        QVERIFY(!backend.assetsRefreshInFlight());
+        st.balanceReply.clear();st.deferBalance=false;
+        backend.selectAccount(privateId);
+        QCOMPARE(backend.accountId(),privateId);
+        QCOMPARE(backend.balanceRaw(),QString("22"));
+        QVERIFY(backend.assetsRefreshError().isEmpty());
+    }
+
+    void scopedAssetsRefreshRetainsVerifiedIdentityOnTransientReadFailure() {
+        auto& st=account_test::state;
+        st.inventories[st.storage].append(account_test::account(privateId,"private"));
+        FieldWalletBackend backend;
+        backend.refreshWallet();
+        const QString inventory=backend.accountsJson(),balance=backend.balanceRaw();
+        st.inventoryReply=account_test::encode({{"ok",false},{"code","operation_in_progress"}});
+        st.balanceReply=account_test::encode({{"ok",false},{"code","lez_error"}});
+        backend.refreshAssets();
+        QCOMPARE(backend.accountsJson(),inventory);
+        QCOMPARE(backend.accountId(),publicId);
+        QCOMPARE(backend.balanceRaw(),balance);
+        QVERIFY(backend.accountsLoaded());
+        QVERIFY(!backend.assetsRefreshInFlight());
+        QVERIFY(backend.assetsRefreshError().contains("last known"));
+        // Balance RPC itself verifies ownership; do not depend on a second
+        // inventory request just to repaint the same selected account.
+        st.balanceReply.clear();
+        backend.refreshAssets();
+        QVERIFY(backend.assetsRefreshError().isEmpty());
+        QCOMPARE(backend.accountId(),publicId);
+        QCOMPARE(backend.accountsJson(),inventory);
+        st.inventoryReply.clear();
+        backend.selectAccount(privateId);
+        QCOMPARE(backend.accountId(),privateId);
+        QVERIFY(backend.assetsRefreshError().isEmpty());
+        const QString privateBalance=backend.balanceRaw();
+        st.balanceReply=account_test::encode({{"ok",false},{"code","lez_error"}});
+        backend.refreshAssets();
+        QCOMPARE(backend.accountId(),privateId);
+        QCOMPARE(backend.balanceRaw(),privateBalance);
+        QVERIFY(backend.assetsRefreshError().contains("last known"));
+        st.balanceReply=account_test::encode({{"ok",false},{"code","account_not_owned"}});
+        backend.refreshAssets();
+        QVERIFY(backend.accountId().isEmpty());
+        QVERIFY(!backend.accountsLoaded());
+        QVERIFY(backend.balanceRaw().isEmpty());
+    }
+
     void pendingDraftRefreshCoalescesAndRejectsStaleAccountReplies() {
         auto& st = account_test::state;
         st.inventories[st.storage].append(account_test::account(privateId, "private"));
@@ -5116,7 +5184,7 @@ private slots:
         QCOMPARE(backend.accountKind(),QString("public"));
         const auto before=st.transactionLists;
         st.pollReply=account_test::encode({{"ok",true},{"requestId",7},{"status","included"},{"receiptOutcome","applied"}});
-        st.balanceReply=account_test::encode({{"ok",true},{"balance","17"}});
+        st.balanceReply=account_test::encode({{"ok",true},{"accountId",publicId},{"accountKind","public"},{"balance","17"}});
         backend.pollWalletTransaction(7);
         st.pendingPoll();
         QCOMPARE(backend.balanceRaw(),QString("17"));

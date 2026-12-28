@@ -5,6 +5,20 @@ use lee::{Account, AccountId};
 use wallet::{account::AccountIdWithPrivacy, FeeParams, FeeStateQuote, WalletSequencerClient};
 use crate::session::{FieldSession,SessionError};
 
+// Status is one observation, not a wait for inclusion. Keeping this bound
+// below the host RPC deadline prevents a pending hash from monopolizing the
+// wallet session and blocking unrelated account/status requests.
+const TX_STATUS_BUDGET:std::time::Duration=std::time::Duration::from_secs(3);
+async fn observe_transaction<T,E>(budget:std::time::Duration,
+    query:impl std::future::Future<Output=Result<Option<(T,u64)>,E>>,
+    matches:impl FnOnce(&T)->bool)->Result<bool,SessionError>{
+    match tokio::time::timeout(budget,query).await {
+        Ok(Ok(None))=>Ok(false),
+        Ok(Ok(Some((tx,height)))) if height!=0&&matches(&tx)=>Ok(true),
+        Ok(Ok(Some(_)))=>Err(SessionError::Serialization),
+        Ok(Err(_))|Err(_)=>Err(SessionError::Network),
+    }
+}
 impl FieldSession {
     pub(crate) fn create_account(&self, public:bool)->Result<AccountId,SessionError> {
         self.use_core(|w| Ok(if public {w.create_new_account_public(None).0} else {w.create_new_account_private(None).0}))
@@ -109,11 +123,39 @@ impl FieldSession {
         self.use_core(|w|self.runtime.block_on(WalletSequencerClient::get_fee_state(w.client())).map_err(|_|SessionError::Network))
     }
     pub(crate) fn poll(&self,hash:[u8;32])->Result<bool,SessionError>{
-        // Stock FFI returns success + false on poll error/not observed, never a
-        // proven rejection. Caller must treat false as unknown (not resend).
-        self.use_core(|w|Ok(self.runtime.block_on(w.poll_transaction(common::HashType(hash))).is_ok()))
+        // A found transaction is inclusion evidence only; execution success
+        // or reversion is established separately by the verified receipt.
+        // Not found and transport failure never authorize a retry/send.
+        self.use_core(|w| {
+            let expected=common::HashType(hash);
+            self.runtime.block_on(observe_transaction(TX_STATUS_BUDGET,
+                w.get_transaction(expected),|tx|tx.hash()==expected))
+        })
     }
     pub(crate) fn set_options(&self,fees:FeeParams,dry_run:bool,allow_revert:bool)->Result<(),SessionError>{
         self.use_core(|w|{w.set_fee_params(fees);w.set_dry_run(dry_run);w.set_allow_revert(allow_revert);Ok(())})
+    }
+}
+
+
+#[cfg(test)]
+mod transaction_status_tests {
+    use super::*;
+    #[test]
+    fn single_lookup_distinguishes_absence_error_timeout_and_mismatch(){
+        let runtime=tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+        runtime.block_on(async{
+            let budget=std::time::Duration::from_millis(10);
+            let once=std::cell::Cell::new(0);
+            let lookup=async{once.set(once.get()+1);Ok::<_,()>(None::<(u8,u64)>)};
+            assert!(matches!(observe_transaction(budget,lookup,|_|true).await,Ok(false)));
+            assert_eq!(once.get(),1);
+            assert!(matches!(observe_transaction(budget,async{Ok::<_,()>(Some((7,9)))},|tx|*tx==7).await,Ok(true)));
+            assert!(matches!(observe_transaction(budget,async{Ok::<_,()>(Some((8,9)))},|tx|*tx==7).await,Err(SessionError::Serialization)));
+            assert!(matches!(observe_transaction(budget,async{Ok::<_,()>(Some((7,0)))},|tx|*tx==7).await,Err(SessionError::Serialization)));
+            assert!(matches!(observe_transaction(budget,async{Err::<Option<(u8,u64)>,_>(())},|_|true).await,Err(SessionError::Network)));
+            let stalled=async{tokio::time::sleep(std::time::Duration::from_secs(60)).await;Ok::<_,()>(None::<(u8,u64)>)};
+            assert!(matches!(observe_transaction(budget,stalled,|_|true).await,Err(SessionError::Network)));
+        });
     }
 }

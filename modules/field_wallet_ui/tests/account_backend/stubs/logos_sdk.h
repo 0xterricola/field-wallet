@@ -40,6 +40,8 @@ struct State {
     QString displayLocationReply;
     int displayLocationCalls = 0;
     QString balanceReply;
+    bool deferBalance=false;
+    std::function<void()> pendingBalance;
     QString creationReply;
     bool creationTransportFailure = false;
     int creates = 0;
@@ -980,7 +982,17 @@ struct TestFieldWallet {
         auto& s = account_test::state;
         s.balanceAccount = id;
         if (!s.balanceReply.isEmpty()) return s.balanceReply;
-        return account_test::encode({{"ok", true}, {"balance", id.endsWith('b') ? "22" : "11"}});
+        QString kind;
+        for(const auto& value:s.inventories.value(s.storage))
+            if(value.toObject().value("accountId")==id)
+                kind=value.toObject().value("accountKind").toString();
+        return account_test::encode({{"ok", true}, {"accountId",id},{"accountKind",kind},{"balance", id.endsWith('b') ? "22" : "11"}});
+    }
+    template<class Callback> void wallet_get_balanceAsyncResult(const QString& id, Callback cb, Timeout) {
+        const auto reply=wallet_get_balance(id);
+        if(account_test::state.deferBalance)
+            account_test::state.pendingBalance=[cb,reply](){cb(logos::AsyncResult<QString>{reply,{}});};
+        else cb(logos::AsyncResult<QString>{reply,{}});
     }
     QString wallet_open(const QString&, const QString& storage,
                         const QString& password) {

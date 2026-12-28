@@ -25,6 +25,8 @@ Item {
         property string accountsJson: '[{"accountId":"aaaaaaaaaaaaaaaa","accountKind":"public"}]'
         property bool accountsLoaded: true
         property bool accountBusy: false
+        property bool assetsRefreshInFlight: false
+        property string assetsRefreshError: ""
         property bool walletBusy: false
         property bool walletSwitchBusy: false
         property bool keycardAvailable: false
@@ -441,6 +443,8 @@ Item {
             fakeBackend.lastConnectionArguments = []
             view.privacyMode = false
             fakeBackend.accountBusy = false
+            fakeBackend.assetsRefreshInFlight = false
+            fakeBackend.assetsRefreshError = ""
             fakeBackend.accountsLoaded = true
             fakeBackend.accountsJson = '[{"accountId":"aaaaaaaaaaaaaaaa","accountKind":"public"}]'
             fakeBackend.accountId = "aaaaaaaaaaaaaaaa"
@@ -575,6 +579,34 @@ Item {
             tryCompare(panel, "visible", true)
 
             return panel
+        }
+
+        function test_scopedAssetsRefreshDoesNotShowAccountLoading() {
+            fakeBackend.walletState = "open"
+            fakeBackend.accountKind = "public"
+            fakeBackend.assetsRefreshInFlight = true
+            fakeBackend.accountBusy = true
+            wait(0)
+            verify(!findChild(view,"operationOverlay").visible)
+            verify(findChild(view,"refreshTrackedAssetsButton").refreshing)
+            verify(findChild(view,"assetsRefreshStatus").visible)
+            verify(!findChild(view,"accountRecoveryPanel").visible)
+            fakeBackend.accountBusy = false
+            fakeBackend.assetsRefreshInFlight = false
+            fakeBackend.assetsRefreshError = "Refresh failed · last known balances may be out of date. Retry Refresh."
+            verify(findChild(view,"assetsRefreshStatus").visible)
+            verify(findChild(view,"assetsRefreshStatus").text.indexOf("last known")>=0)
+            verify(!findChild(view,"refreshTrackedAssetsButton").refreshing)
+            fakeBackend.assetsRefreshError = ""
+            fakeBackend.accountKind = "private"
+            fakeBackend.assetsRefreshInFlight = true
+            fakeBackend.accountBusy = true
+            fakeBackend.privateSyncState = "syncing"
+            verify(!findChild(view,"operationOverlay").visible)
+            verify(findChild(view,"refreshTrackedAssetsButton").refreshing)
+            fakeBackend.assetsRefreshInFlight = false
+            fakeBackend.privateSyncState = "synced"
+            fakeBackend.accountBusy = false
         }
 
         function test_connectionReviewShowsEligibleAccountCardsWithoutPrivateAddress() {
@@ -1346,7 +1378,9 @@ Item {
         // Private accounts can inspect token holdings: shown from the
         // synchronized private state, labelled as such; a stale state is
         // explained. Writes stay closed.
-        function test_addTokenInspectPreservesPastedBase58Case() {
+        function test_addTokenInspectPreservesPastedBase58Case_data() {return [{tag:"public",kind:"public"},{tag:"private",kind:"private"}]}
+        function test_addTokenInspectPreservesPastedBase58Case(data) {
+            var oldKind=fakeBackend.accountKind;fakeBackend.accountKind=data.kind
             var add=findChild(findChild(view,"assetsPanel"),"inspectTokenButton")
             var dialog=findChild(view,"tokenDiscoveryDialog")
             var address="HmECYnR1VwgxM61FcoFPvx2JCF9MDx9jmYKapVx1VGb"
@@ -1358,16 +1392,24 @@ Item {
                 verify(input.placeholderText.indexOf("Base58")>=0)
                 verify(input.placeholderText.indexOf("hex")>=0)
                 input.text=address
-                var inspect=findChild(dialog,"discoverTokenButton")
+                var inspect=findChild(dialog,"discoverTokenButton"), close=findChild(dialog,"closeTokenButton")
+                var scroll=findChild(dialog,"tokenDialogScroll"), footer=findChild(dialog,"tokenFooter")
                 tryCompare(inspect,"enabled",true)
+                compare(inspect.text,"Inspect token");compare(close.text,"Cancel")
+                compare(inspect.parent,footer);compare(close.parent,footer)
+                verify(inspect.x>close.x);verify(dialog.height<300, String(dialog.height))
+                tryVerify(function(){return scroll.contentHeight<=scroll.height+1})
                 inspect.clicked()
                 compare(fakeBackend.tokenDiscoveryArguments,[dialog.accountId,address])
+                tryCompare(findChild(dialog,"tokenLoadingProgress"),"visible",true)
+                verify(!footer.visible && !scroll.visible)
+                compare(findChild(dialog,"tokenHeader").title,"Inspecting token…")
                 fakeBackend.tokenDiscoveryJson=JSON.stringify({state:"unable_to_verify",code:"invalid_address"})
                 var error=findChild(dialog,"tokenDiscoveryError")
                 tryCompare(error,"visible",true)
                 verify(error.text.indexOf("Base58 or 64 hex characters")>=0)
                 verify(error.text.indexOf("invalid_address")<0)
-            } finally {dialog.close();tryCompare(dialog,"opened",false)}
+            } finally {dialog.close();tryCompare(dialog,"opened",false);fakeBackend.accountKind=oldKind}
         }
 
         function test_privateTokenHoldingIsLabelledAndReadOnly() {
@@ -2758,9 +2800,11 @@ Item {
                 compare(asset.text, "Refresh")
                 verify(!asset.refreshing && asset.enabled)
                 fakeBackend.accountBusy = true
+                fakeBackend.assetsRefreshInFlight = true
                 compare(asset.text, "Refreshing…")
                 verify(asset.refreshing && !asset.enabled)
                 fakeBackend.accountBusy = false
+                fakeBackend.assetsRefreshInFlight = false
                 fakeBackend.accountKind = "private"
                 fakeBackend.privateSyncState = "syncing"
                 compare(asset.text, "Sync")
@@ -2804,6 +2848,7 @@ Item {
                 view.privacyMode = false
                 fakeBackend.accountKind = oldKind
                 fakeBackend.accountBusy = false
+                fakeBackend.assetsRefreshInFlight = false
                 fakeBackend.backgroundSyncInFlight = false
                 fakeBackend.remoteActivityBusy = false
                 fakeBackend.remoteActivityJson = ""
@@ -2823,19 +2868,41 @@ Item {
             var list = findChild(view, "activityList")
             tryCompare(list, "count", 6)
             var texts = activityStatusTexts()
-            // Newest first.
-            compare(texts[0], "Not sent")
-            compare(texts[1], "Unknown outcome · do not resend")
-            compare(texts[2], "Canceled · never sent")
-            compare(texts[3], "Reported included by sequencer · outcome not verified")
-            compare(texts[4], "Submitted · waiting to appear on chain")
-            compare(texts[5], "Prepared · not submitted")
+            // Unresolved first, newest within each journal group.
+            compare(texts[0], "Unknown outcome · do not resend")
+            compare(texts[1], "Reported included by sequencer · outcome not verified")
+            compare(texts[2], "Submitted · waiting to appear on chain")
+            compare(texts[3], "Prepared · not submitted")
+            compare(texts[4], "Not sent")
+            compare(texts[5], "Canceled · never sent")
             for (var i = 0; i < texts.length; ++i)
                 verify(!/succe|confirm|complete/i.test(texts[i]), texts[i])
             compare(view.le16ToDecimal("e8030000000000000000000000000000"), "1000")
             compare(view.le16ToDecimal("ffffffffffffffffffffffffffffffff"),
                     "340282366920938463463374607431768211455")
             compare(view.le16ToDecimal("zz"), "?")
+        }
+        function test_pendingActivityPrecedesOlderFeeClaimsAndSortsVerifiedBlocks() {
+            var included=activityEntry(40,"included","ab".repeat(32),true)
+            var fee=activityEntry(41,"applied","bc".repeat(32),false)
+            fee.kind="private_receipt"; fee.creditKind="fee_refund"; fee.receiptBlock="10"
+            var newer=activityEntry(39,"applied","cd".repeat(32),false)
+            newer.receiptBlock="101"
+            var oldest=activityEntry(42,"reverted","de".repeat(32),false)
+            oldest.receiptBlock="9"
+            fakeBackend.walletTransactionsJson=JSON.stringify([newer,included,fee,oldest])
+            var list=findChild(view,"activityList")
+            tryCompare(list,"count",4)
+            compare(view.unresolvedActivityCount,1)
+            compare(view.visibleActivityEntries.map(function(e){return String(e.requestId)}).join(","),"40,39,41,42")
+            tryVerify(function(){return list.itemAtIndex(0)!==null})
+            compare(findChild(list.itemAtIndex(0),"activitySectionTitle").text,"Pending activity")
+            verify(findChild(list.itemAtIndex(0),"activityCheckStatus").visible)
+            included.outcome="applied";included.pollable=false;included.receiptBlock="102"
+            fakeBackend.walletTransactionsJson=JSON.stringify([newer,included,fee,oldest])
+            tryCompare(list,"count",4)
+            compare(view.unresolvedActivityCount,0)
+            compare(view.visibleActivityEntries.map(function(e){return String(e.requestId)}).join(","),"40,39,41,42")
         }
         function test_receiptOutcomeDisplaysFeeWithoutClaimingFinality() {
             var h="ab".repeat(32)
@@ -7090,13 +7157,15 @@ Item {
             try {
                 tryCompare(dialog,"opened",true)
                 var token={state:"ready",accountId:view.liveAccountId.toLowerCase(),accountKind:"public",
-                    definitionId:"ee".repeat(32),programId:"bb".repeat(32),zoneId:"ab".repeat(32),name:"Token A",
+                    definitionId:"044b4d1cae0af8fc3ab2adf709be6159f40e01bd2ebb04ffd6befb509fc537a8",programId:"d7938095a321baf0b3acfd5837434c0694e32afeb3a948f1725fe3215997d6c9",zoneId:"52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb",name:"Token A",
                     symbol:"TKNA",decimals:18,totalSupplyRaw:"10000000000000000000000",
                     holdingStatus:"initialized",balanceRaw:"9999999999999999999999",mintable:true,
                     programVerified:true,programEvidence:"published_mutable_artifact",tokenReviewAvailable:true,
                     holdingSource:"public_state",previewSupported:false,executionSupported:false}
                 fakeBackend.tokenDiscoveryJson=JSON.stringify(token)
-                tryCompare(findChild(dialog,"discoveredTokenName"),"text","Token A (TKNA)")
+                tryCompare(findChild(dialog,"discoveredTokenName"),"text","TKNA")
+                tryCompare(findChild(dialog,"discoveredTokenFullName"),"text","Token A")
+                verify(!findChild(dialog,"discoverTokenButton").visible && !findChild(dialog,"tokenDefinitionInput").visible)
                 tryCompare(findChild(dialog,"tokenHoldingStatus"),"text","Balance · 9,999.999999999999999999 TKNA")
                 verify(findChild(dialog,"tokenProgramTrustStatus").visible)
                 verify(findChild(dialog,"tokenProgramTrustStatus").text.indexOf("Mutable · Not registered by deployer")>=0)

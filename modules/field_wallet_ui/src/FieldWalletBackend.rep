@@ -18,6 +18,9 @@ class FieldWalletBackend
     PROP(QString accountsJson READONLY)
     PROP(bool accountsLoaded READONLY)
     PROP(bool accountBusy READONLY)
+    // A same-account Assets refresh never reloads or clears the inventory.
+    PROP(bool assetsRefreshInFlight READONLY)
+    PROP(QString assetsRefreshError READONLY)
     PROP(QString accountId READONLY)
     PROP(QString accountKind READONLY)
     PROP(QString balanceRaw READONLY)

@@ -200,6 +200,7 @@ private:
     void continuePrivateScan(quint64 generation, QString account, QString storage, qint64 previous, bool entry = false, unsigned batches = 0);
     void beginPrivateScan(bool entry);
     void loadSelectedBalance();
+    void refreshSelectedAssets();
     bool autoSyncAllowed() const;
     QTimer* m_autoSyncTimer = nullptr;
     quint64 m_autoSyncGeneration = 0;

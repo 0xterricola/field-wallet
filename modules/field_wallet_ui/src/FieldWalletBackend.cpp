@@ -417,7 +417,10 @@ FieldWalletBackend::FieldWalletBackend(
                        &FieldWalletBackend::walletSwitchBusyChanged})
         connect(this,signal,this,[this]{maybeStartAccountDisplay();});
     connect(this,&FieldWalletBackend::trackedAssetsLoadedChanged,this,
-            [this]{maybeStartDashboardReadiness();});
+            [this]{
+                if(trackedAssetsLoaded() && assetsRefreshInFlight()) setAssetsRefreshInFlight(false);
+                maybeStartDashboardReadiness();
+            });
     connect(this, &FieldWalletBackend::accountIdChanged, this, [this] {
         ++m_executionStatusGeneration;
         if (!m_autoSyncInFlight && !m_foregroundActive)
@@ -429,6 +432,8 @@ FieldWalletBackend::FieldWalletBackend(
 // ignored (generation) and the schedule restarts for the new context.
 void FieldWalletBackend::resetAutoSync()
 {
+    setAssetsRefreshInFlight(false);
+    setAssetsRefreshError(QString());
     ++m_autoSyncGeneration;
     m_autoSyncFailures = 0;
     ++m_executionStatusGeneration;
@@ -625,6 +630,8 @@ QString FieldWalletBackend::ping()
 
 void FieldWalletBackend::clearAccountData()
 {
+    setAssetsRefreshInFlight(false);
+    setAssetsRefreshError(QString());
     m_accountDisplayPending=false;
     m_privateEntryPending=false;
     m_dashboardReadinessPending=false;
@@ -1257,6 +1264,52 @@ void FieldWalletBackend::loadSelectedBalance()
     qInfo()<<"FIELD-DASHBOARD-PERF native/inventory ms"<<m_dashboardLoadTimer.elapsed();
     m_accountDisplayPending=true;
     maybeStartAccountDisplay();
+}
+
+void FieldWalletBackend::refreshSelectedAssets()
+{
+    // Never clear the known inventory merely to repaint the selected account.
+    // Keep the SDK call asynchronous so the inline Assets spinner remains live.
+    if(!assetsRefreshInFlight()) return;
+    const auto generation=m_assetRefreshGeneration;
+    const auto account=accountId(),kind=accountKind(),storage=storagePath();
+    m_logos->field_wallet.wallet_get_balanceAsyncResult(account,
+        [this,generation,account,kind,storage](logos::AsyncResult<QString> outcome){
+            if(generation!=m_assetRefreshGeneration || account!=accountId() ||
+               kind!=accountKind() || storage!=storagePath() || walletState()!="open" ||
+               !assetsRefreshInFlight()) return;
+            QJsonObject result;
+            const bool parsed=outcome.ok()&&parseLogged("balance",outcome.value,result);
+            const auto raw=result.value("balance").toString();
+            const bool exact=parsed&&result.value("ok")==QJsonValue(true)&&
+                result.value("accountId")==account&&result.value("accountKind")==kind&&
+                !raw.isEmpty()&&std::all_of(raw.begin(),raw.end(),[](QChar c){return c>='0'&&c<='9';});
+            if(exact){
+                setBalanceRaw(raw);
+                setWalletError(QString());
+                setAssetsRefreshError(QString());
+                setAccountBusy(false);
+                refreshTrackedAssets();
+                return;
+            }
+            const auto code=parsed?resultCode(result,QStringLiteral("invalid_response"))
+                                  :QStringLiteral("invalid_response");
+            if(parsed&&applyExternalWalletRefusal(result)){
+                setAccountBusy(false);
+                return;
+            }
+            if(code=="wallet_not_open"||code=="account_not_owned"){
+                clearAccountData();
+                setWalletError(QStringLiteral("The selected account is no longer verified in this wallet. Refresh the wallet to recover."));
+            } else {
+                // A temporary RPC failure is not evidence that the account
+                // disappeared. Retain same-scope values, clearly marked stale.
+                setAssetsRefreshError(QStringLiteral("Refresh failed · last known balances may be out of date. Retry Refresh. (")+code+QStringLiteral(")"));
+                setTrackedAssetsLoaded(true);
+            }
+            setAccountBusy(false);
+            setAssetsRefreshInFlight(false);
+        },Timeout(20000));
 }
 
 void FieldWalletBackend::maybeStartAccountDisplay()
@@ -2736,7 +2789,7 @@ void FieldWalletBackend::clearCanceledPreparation(qulonglong requestId)
 // and re-resolves tracked tokens; a private account synchronizes first.
 void FieldWalletBackend::refreshAssets()
 {
-    if (m_autoSyncInFlight || m_autoSyncAwaitingStatus)
+    if (m_autoSyncInFlight || m_autoSyncAwaitingStatus || assetsRefreshInFlight())
         return;
     if (walletState() != QStringLiteral("open") || !accountsLoaded() ||
         walletBusy() || walletSwitchBusy() || accountBusy() ||
@@ -2751,9 +2804,12 @@ void FieldWalletBackend::refreshAssets()
         return;
     invalidateSendPreparation();
     setWalletError(QString());
+    setAssetsRefreshInFlight(true);
+    ++m_assetRefreshGeneration;
+    ++m_autoTrackGeneration;
+    m_autoTrackInFlight=false;
     setAccountBusy(true);
-    loadAccountsAndBalance(accountId());
-    setAccountBusy(false);
+    refreshSelectedAssets();
 }
 
 void FieldWalletBackend::syncPrivateBalance()
@@ -2769,6 +2825,10 @@ void FieldWalletBackend::syncPrivateBalance()
 
     invalidateSendPreparation();
     m_privateEntryPending=false;
+    setAssetsRefreshInFlight(true);
+    ++m_assetRefreshGeneration;
+    ++m_autoTrackGeneration;
+    m_autoTrackInFlight=false;
     beginPrivateScan(false);
 }
 
@@ -2828,7 +2888,7 @@ void FieldWalletBackend::continuePrivateScan(quint64 generation, QString account
                     if(entry){
                         m_accountDisplayPending=false;
                         loadSelectedBalance();
-                    } else loadAccountsAndBalance(account);
+                    } else refreshSelectedAssets();
                 } else {
                     if (parsed && result.contains(QStringLiteral("privateSync")))
                         applyPrivateSync(result.value(QStringLiteral("privateSync")));
@@ -2836,6 +2896,11 @@ void FieldWalletBackend::continuePrivateScan(quint64 generation, QString account
                     setWalletError(QStringLiteral(
                         "Private synchronization could not finish. Your last saved scan is retained; sync to continue. ") +
                         resultCode(result, QStringLiteral("sync_unverified")));
+                    if(!entry){
+                        setAssetsRefreshError(QStringLiteral("Sync failed · last known balances may be out of date. Retry Sync."));
+                        setAssetsRefreshInFlight(false);
+                        setTrackedAssetsLoaded(true);
+                    }
                     if(entry){
                         // No stale private balance is published. Release the
                         // loading state with unavailable assets and preserved
@@ -2848,7 +2913,7 @@ void FieldWalletBackend::continuePrivateScan(quint64 generation, QString account
                     }
                 }
             }
-            setAccountBusy(false);
+            if(!assetsRefreshInFlight()||entry) setAccountBusy(false);
             setPrivateScanInFlight(false);
             setPrivateScanProgressJson(QString());
             if(entry&&matches&&!m_autoSyncAwaitingStatus)refreshWalletTransactions();
@@ -4729,6 +4794,10 @@ std::optional<QJsonArray> verifiedWalletTransactions(const QJsonArray& requests)
                !decimal(receipt.value(QStringLiteral("charged")))||!decimal(receipt.value(QStringLiteral("refund")))||
                r.value(QStringLiteral("pollable")).toBool())return std::nullopt;
             if(isHex64(receipt.value("zone").toString()))shown.insert("receiptZone",receipt.value("zone"));
+            bool blockOk=false;
+            const auto block=receipt.value("block").toString();
+            const auto height=block.toULongLong(&blockOk);
+            if(blockOk&&height&&QString::number(height)==block) shown.insert("receiptBlock",block);
             shown.insert(QStringLiteral("actualFee"),receipt.value(QStringLiteral("charged")));
             shown.insert(QStringLiteral("reportedRefund"),receipt.value(QStringLiteral("refund")));
             appendGasUsed(shown,receipt);
@@ -4849,7 +4918,14 @@ std::optional<QJsonArray> verifiedPrivateReceiptActivity(const QJsonValue& value
             shown.insert("tokenDefinition",r.value("tokenDefinition"));
             shown.insert("tokenProgram",r.value("tokenProgram"));
         }
-        appendGasUsed(shown,r.value("executionReceipt").toObject());
+        const auto receipt=r.value("executionReceipt").toObject();
+        bool blockOk=false;
+        const auto block=receipt.value("block").toString();
+        const auto height=block.toULongLong(&blockOk);
+        if(blockOk&&height&&QString::number(height)==block&&receipt.value("hash")==hash&&
+           receipt.value("status")==QStringLiteral("found")&&
+           receipt.value("success")==QJsonValue(status=="included")) shown.insert("receiptBlock",block);
+        appendGasUsed(shown,receipt);
         out.append(shown);
     }
     return out;
@@ -5248,7 +5324,7 @@ void FieldWalletBackend::pollWalletTransaction(
     const auto expectedStorage=storagePath();
     const auto generation=m_sendContextGeneration;
 
-    // lez_core polls by waiting for blocks, so this can take a while; it
+    // A bounded, one-shot observation. Absence or an unavailable receipt
     // never marks anything failed.
     m_logos
         ->field_wallet
@@ -6276,17 +6352,18 @@ void FieldWalletBackend::refreshTrackedAssets()
 {
     if (m_privateEntryPending || m_autoSyncInFlight || m_autoSyncAwaitingStatus)
         return;
-    const quint64 generation = ++m_assetRefreshGeneration;
-    setTrackedAssetsLoaded(false);
-    setTrackedAssetsJson(QStringLiteral("[]"));
-    setTrackedAssetsError(QString());
-
     const QString account = accountId().toLower();
     if (walletState() != QStringLiteral("open") || !accountsLoaded() ||
         walletBusy() || walletSwitchBusy() || accountBusy() ||
         !isSendingAccountKind(accountKind()) || storagePath().isEmpty() ||
         !validTokenIdentity(account))
         return;
+    // A competing read during an account operation must not clear the old
+    // assets or invalidate the scoped balance callback.
+    const quint64 generation = ++m_assetRefreshGeneration;
+    setTrackedAssetsLoaded(false);
+    setTrackedAssetsJson(QStringLiteral("[]"));
+    setTrackedAssetsError(QString());
 
     const auto settings = openDisplaySettings();
     if (!settings) {

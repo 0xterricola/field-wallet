@@ -9813,6 +9813,17 @@ std::string FieldWalletModule::wallet_poll_transaction(
                 out["receiptOutcome"]=(*reply)["success"]==true?"applied":"reverted";
                 return diagnosticDump("poll_transaction",out);
             }
+            // Typed token routes require the exact receipt/effect evidence.
+            // Do not spend a second remote wait on generic inclusion when
+            // the verified receipt helper did not establish that evidence.
+            if(request->token_link_approval||request->foreign_token_approval||
+               request->associated_private_approval||request->associated_token_approval||
+               request->private_token_approval||request->token_approval){
+                out["ok"]=true;out["pollable"]=true;
+                out["status"]=field::transactionStatusName(request->status);
+                if(!out.contains("receiptReconciliation"))out["receiptReconciliation"]="pending";
+                return diagnosticDump("poll_transaction",out);
+            }
         }
     }
 #endif
@@ -9839,8 +9850,8 @@ std::string FieldWalletModule::wallet_poll_transaction(
         return diagnosticDump("poll_transaction", out);
     }
 
-    // lez_core returns false both for "not found yet" and for a failed
-    // query, so false never changes the request.
+    // One bounded status read. Absence or failed query never changes the
+    // request; inclusion does not establish an applied receipt.
     logos::CallError poll_error;
     const bool found =
         walletRuntime().lez_core.poll_transaction_status(*hash, &poll_error);

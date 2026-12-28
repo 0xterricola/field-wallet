@@ -83,7 +83,11 @@ inline std::optional<nlohmann::json> runTrustedQuoteHelper(
     close(fd[1]);fd[1]=-1;
     auto killChild=[&](){kill(-pid,SIGKILL);int status;while(waitpid(pid,&status,0)<0&&errno==EINTR){};};
     auto f=fcntl(fd[0],F_GETFL);if(f<0||fcntl(fd[0],F_SETFL,f|O_NONBLOCK)){killChild();return std::nullopt;}
-    const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(30);
+    // Receipt lookups are status reads; a slow remote sequencer must not
+    // run out the module host's 20s RPC deadline. The wallet may reconcile
+    // later. Computational quote/catalog helpers retain their prior budget.
+    const auto deadline=std::chrono::steady_clock::now()+
+        std::chrono::seconds(expected_format=="field-sequencer-receipt/1"?10:30);
     std::size_t offset=0;bool closed=false,eof=false;
     // Only the two fixed, pinned catalog results may exceed the original
     // quote response bound. Other public quote/receipt formats remain 8 KiB.

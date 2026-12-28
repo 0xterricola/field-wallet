@@ -2226,13 +2226,37 @@ Rectangle {
             return valid.test(to) && !unknownPayer ? "unrelated" : "ambiguous"
         return "ambiguous"
     }
-    readonly property var visibleActivityEntries: {
-        // A pending presentation is the same logical transaction, not another
-        // journal record. Do not duplicate it in Recent activity during work.
-        var entries=activityEntries.filter(function(e){return !pendingDashboardRequestId || String(e.requestId)!==pendingDashboardRequestId})
-        if (activityAllAccounts || !liveAccountId) return entries
-        return entries.filter(function(e) { return activityAccountScope(e) === "involved" })
+    function activityUnresolved(entry) {
+        return ["pending","executing","submitted","included","indeterminate"].indexOf(entry.outcome)>=0
     }
+    function activityHasReceiptBlock(entry) {
+        return /^[1-9][0-9]{0,19}$/.test(String(entry.receiptBlock||""))
+    }
+    readonly property var visibleActivityEntries: {
+        // The transient submission card represents the same request, never a
+        // second row. Once it disappears the durable unresolved journal row
+        // stays above terminal activity.
+        var entries=activityEntries.filter(function(e){return !pendingDashboardRequestId || String(e.requestId)!==pendingDashboardRequestId})
+        if (!activityAllAccounts && liveAccountId)
+            entries=entries.filter(function(e) { return activityAccountScope(e) === "involved" })
+        var pending=entries.filter(activityUnresolved)
+        var recent=entries.filter(function(e){return !activityUnresolved(e)})
+        // All compared heights were verified by the backend. Decimal strings
+        // preserve full u64 precision. Older records lack a verified block;
+        // retain journal order for them instead of inventing a timestamp.
+        recent=recent.map(function(e,i){return {entry:e,index:i}}).sort(function(a,b){
+            var ax=activityHasReceiptBlock(a.entry),bx=activityHasReceiptBlock(b.entry)
+            if(ax!==bx)return ax?-1:1
+            if(ax&&bx){
+                var x=a.entry.receiptBlock,y=b.entry.receiptBlock
+                if(x.length!==y.length)return y.length-x.length
+                if(x!==y)return x>y?-1:1
+            }
+            return a.index-b.index
+        }).map(function(e){return e.entry})
+        return pending.concat(recent)
+    }
+    readonly property int unresolvedActivityCount: visibleActivityEntries.filter(activityUnresolved).length
     // Transaction hashes: exactly 64 lowercase hex, never a 0x prefix.
     function isTxHash(value) {
         return /^[0-9a-f]{64}$/.test(String(value || ""))
@@ -2314,7 +2338,9 @@ Rectangle {
         liveAccountKind === "private" && privateSyncState === "syncing"
         && (backgroundSyncBusy || !!(backend && backend.accountBusy))
     readonly property bool assetsRefreshActive:
-        liveAccountKind === "public" && !!(backend && backend.accountBusy)
+        !!(backend && backend.assetsRefreshInFlight === true)
+    readonly property string assetsRefreshError:
+        backend && backend.assetsRefreshError ? String(backend.assetsRefreshError) : ""
     readonly property string privateSyncText: {
         var last = backend ? Number(backend.privateLastSyncedMs || 0) : 0
         switch (privateSyncState) {
@@ -4957,6 +4983,17 @@ Rectangle {
                     }
                     Rectangle { width: parent.width; height: 1; color: root.line }
 
+                    Text {
+                        objectName: "assetsRefreshStatus"
+                        width: parent.width
+                        visible: !root.privacyMode && (root.assetsRefreshActive || root.assetsRefreshError.length > 0)
+                        text: root.assetsRefreshActive ? "Refreshing · last known balances until verified"
+                            : root.assetsRefreshError
+                        color: root.assetsRefreshActive ? root.secondary : fieldTheme.warning
+                        textFormat: Text.PlainText
+                        wrapMode: Text.WordWrap
+                        font.pixelSize: 11
+                    }
                     RowLayout {
                         width: parent.width
                         visible: root.liveAccountKind === "private" && !root.privacyMode
@@ -5444,6 +5481,7 @@ Rectangle {
 
                     Text {
                         objectName: "recentWalletRequestsTitle"
+                        visible: root.unresolvedActivityCount === 0
                         text: "Recent activity"
                         color: root.primary
                         font.pixelSize: 13
@@ -5486,11 +5524,24 @@ Rectangle {
                             policy: ScrollBar.AsNeeded
                         }
 
-                        delegate: RowLayout {
+                        delegate: ColumnLayout {
                             required property var modelData
+                            required property int index
                             width: Math.max(0, activityList.width - 12)
                             spacing: 8
-
+                            Text {
+                                objectName: "activitySectionTitle"
+                                Layout.fillWidth: true
+                                visible: root.unresolvedActivityCount > 0 &&
+                                    (index === 0 || index === root.unresolvedActivityCount)
+                                text: index === 0 ? "Pending activity" : "Recent activity"
+                                color: root.primary
+                                font.pixelSize: 13
+                                font.weight: Font.DemiBold
+                            }
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 8
                             ColumnLayout {
                                 Layout.fillWidth: true
                                 Layout.minimumWidth: 0
@@ -5734,6 +5785,7 @@ Rectangle {
                                     root.checkingActivityRequestId = String(modelData.requestId)
                                     root.backend.pollWalletTransaction(Number(modelData.requestId))
                                 }
+                            }
                             }
                         }
                     }
@@ -8522,8 +8574,12 @@ Rectangle {
         property bool sendMode: false
         property bool receiveMode: false
         property bool tokenDetailsExpanded: false
+        readonly property bool addMode: !sendMode && !receiveMode && !trackedRecord
+        readonly property bool addReady: addMode && !!result && result.state === "ready"
+        readonly property bool addAddressStage: addMode && !addReady
         readonly property bool reviewable: !!result && result.tokenReviewAvailable === true
         readonly property string transferSymbol: root.verifiedFungibleSymbol(result)
+        readonly property string safeDiscoveredName: result ? String(result.name || "").replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/g,"\ufffd") : ""
         readonly property string transferAmountRaw: root.fungibleInputToRaw(tokenTransferAmount.text,transferSymbol)
 
         readonly property bool privateSource: !!result && result.accountKind === "private"
@@ -8715,8 +8771,8 @@ Rectangle {
             && !!queuedRequestId && !queuedReceiveLink && !reviewHandoffTimedOut
         readonly property bool recipientChecking: !!associatedRecipient && associatedRecipient.state === "checking"
         readonly property bool compactLoading: tokenLoading || recipientChecking || receiveLinkPreparing || openingQueuedReview || requestStatus === "saving"
-        readonly property bool tokenLoading: (sendMode || receiveMode)
-            && (!result || result.state === "checking") && !root.backgroundSyncBusy
+        readonly property bool tokenLoading: ((sendMode || receiveMode) && !result || !!result && result.state === "checking")
+            && !root.backgroundSyncBusy
         function maybeOpenQueuedReview() {
             if (!opened || !openingQueuedReview || !contextValid ||
                     !root.pendingListsAvailable || root.approvalError.length ||
@@ -8751,10 +8807,13 @@ Rectangle {
         modal: true
         focus: true
         anchors.centerIn: parent
-        width: Math.min(520, root.width - 40)
+        width: Math.min(addMode ? 460 : 520, root.width - 40)
         height: Math.min(
             compactLoading ? 184 : tokenHeader.implicitHeight
-                + (queuedReceiveLink ? savedReceiveLinkNotice.implicitHeight : tokenForm.implicitHeight)
+                + (queuedReceiveLink ? savedReceiveLinkNotice.implicitHeight
+                    : addAddressStage ? tokenAddressLabel.implicitHeight + tokenDefinitionInput.implicitHeight + 9
+                        + (tokenDiscoveryError.visible ? tokenDiscoveryError.implicitHeight + 9 : 0)
+                        + (root.backgroundSyncBusy ? tokenSyncNotice.implicitHeight + 16 : 0) : tokenForm.implicitHeight)
                 + tokenFooter.implicitHeight + 32 + topPadding + bottomPadding,
             Math.max(0, root.height - 40))
         padding: 24
@@ -9039,11 +9098,12 @@ Rectangle {
               Layout.fillWidth: true
             id: tokenHeader
             objectName: "tokenHeader"
-            title: tokenDialog.receiveLinkPreparing ? "Preparing receive request…" : tokenDialog.recipientChecking ? "Checking recipient…" : tokenDialog.requestStatus === "saving" ? "Saving request…" : tokenDialog.openingQueuedReview ? "Opening review…" : tokenDialog.queuedReceiveLink ? "Draft saved" : tokenDialog.sendMode ? "Send token" : tokenDialog.receiveMode ? "Receive token" : tokenDialog.trackedRecord ? "Token details" : "Add token"
-            subtitle: tokenDialog.queuedReceiveLink ? "Nothing signed or sent." : tokenDialog.compactLoading ? "" : tokenDialog.sendMode ? "Choose the recipient and amount." : tokenDialog.receiveMode ? (tokenDialog.privateSource ? "Prepare a verified request to receive this token." : "Share your verified token holding address.") : tokenDialog.trackedRecord ? "Inspect this token and its holdings." : "Inspect a token and track it in Assets."
+            title: tokenDialog.receiveLinkPreparing ? "Preparing receive request…" : tokenDialog.tokenLoading && tokenDialog.addMode ? "Inspecting token…" : tokenDialog.recipientChecking ? "Checking recipient…" : tokenDialog.requestStatus === "saving" ? "Saving request…" : tokenDialog.openingQueuedReview ? "Opening review…" : tokenDialog.queuedReceiveLink ? "Draft saved" : tokenDialog.sendMode ? "Send token" : tokenDialog.receiveMode ? "Receive token" : tokenDialog.trackedRecord ? "Token details" : "Add token"
+            subtitle: tokenDialog.queuedReceiveLink ? "Nothing signed or sent." : tokenDialog.compactLoading ? "" : tokenDialog.sendMode ? "Choose the recipient and amount." : tokenDialog.receiveMode ? (tokenDialog.privateSource ? "Prepare a verified request to receive this token." : "Share your verified token holding address.") : tokenDialog.trackedRecord ? "Inspect this token and its holdings." : tokenDialog.addReady ? "" : "Enter its token definition address."
           }
 
           Text {
+              id: tokenSyncNotice
               Layout.fillWidth: true
               visible: root.backgroundSyncBusy && !tokenDialog.compactLoading && !tokenDialog.queuedReceiveLink
               text: "Waiting for private state sync. Wallet operations resume when it finishes."
@@ -9109,9 +9169,10 @@ Rectangle {
                 spacing: 9
 
                 Text {
+                    id: tokenAddressLabel
                     Layout.fillWidth: true
-                    visible: !tokenDialog.sendMode
-                    text: "Token definition address"
+                    visible: !tokenDialog.sendMode && !tokenDialog.addReady
+                    text: "Token address"
                     color: root.secondary
                     font.pixelSize: 13
                 }
@@ -9120,7 +9181,7 @@ Rectangle {
                     id: tokenDefinitionInput
                     objectName: "tokenDefinitionInput"
                     Layout.fillWidth: true
-                    visible: !tokenDialog.sendMode
+                    visible: !tokenDialog.sendMode && !tokenDialog.addReady
                     placeholderText: "Base58 or 64-character hex address"
                     maximumLength: 128
                     readOnly: !!tokenDialog.executionAttempt
@@ -9148,43 +9209,6 @@ Rectangle {
                     }
                 }
 
-                Button {
-                    id: discoverTokenAction
-                    objectName: "discoverTokenButton"
-                    visible: !tokenDialog.sendMode
-
-                    background: Rectangle {
-                        radius: 10
-                        color: discoverTokenAction.enabled
-                            ? fieldTheme.accent : fieldTheme.muted
-                        border.color: discoverTokenAction.enabled
-                            ? fieldTheme.accentBorder : root.line
-                    }
-
-                    contentItem: Text {
-                        text: discoverTokenAction.text
-                        color: discoverTokenAction.enabled
-                            ? fieldTheme.textOnAccent : fieldTheme.textMuted
-                        horizontalAlignment: Text.AlignHCenter
-                        verticalAlignment: Text.AlignVCenter
-                    }
-
-                    text: tokenDialog.result
-                        && tokenDialog.result.state === "checking"
-                        ? "Checking..." : "Inspect"
-
-                    enabled: tokenDialog.contextValid
-                        && tokenDefinitionInput.text.trim().length > 0
-                        && !tokenDialog.executionAttempt
-                        && (!tokenDialog.result
-                            || !tokenDialog.result.initializationState)
-                        && (!tokenDialog.result
-                            || tokenDialog.result.state !== "checking")
-
-                    onClicked: root.backend.discoverToken(
-                        tokenDialog.accountId,
-                        tokenDefinitionInput.text.trim())
-                }
 
                 Text {
                     Layout.fillWidth: true
@@ -9238,18 +9262,25 @@ Rectangle {
                     Text {
                         objectName: "discoveredTokenName"
                         Layout.fillWidth: true
-                        text: tokenDialog.result
-                            ? String(tokenDialog.result.name || "").replace(
-                                /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/g,
-                                "\ufffd") + ((tokenDialog.result.symbol === "TKNA" || tokenDialog.result.symbol === "TKNB")
-                                    && tokenDialog.result.programVerified === true && tokenDialog.result.decimals === 18
-                                    ? " (" + tokenDialog.result.symbol + ")" : "") : ""
-                        maximumLineCount: 2
+                        text: tokenDialog.transferSymbol || tokenDialog.safeDiscoveredName
+                        maximumLineCount: 1
                         elide: Text.ElideRight
                         textFormat: Text.PlainText
-                        wrapMode: Text.WrapAnywhere
                         color: root.primary
                         font.pixelSize: 20
+                        font.weight: Font.DemiBold
+                    }
+                    Text {
+                        objectName: "discoveredTokenFullName"
+                        Layout.fillWidth: true
+                        visible: !!tokenDialog.transferSymbol && tokenDialog.safeDiscoveredName.length > 0
+                        text: tokenDialog.safeDiscoveredName
+                        maximumLineCount: 2
+                        elide: Text.ElideRight
+                        wrapMode: Text.WrapAnywhere
+                        textFormat: Text.PlainText
+                        color: root.secondary
+                        font.pixelSize: 12
                     }
 
                     Text {
@@ -9294,6 +9325,7 @@ Rectangle {
                 }
 
                 Text {
+                    id: tokenDiscoveryError
                     objectName: "tokenDiscoveryError"
                     Layout.fillWidth: true
                     visible: tokenDialog.result !== null
@@ -10658,11 +10690,23 @@ Rectangle {
                 objectName: "closeTokenButton"
                 Layout.preferredWidth: 100
                 enabled: !root.backend.sendExecuteBusy
-                text: "Close"
+                text: tokenDialog.addAddressStage ? "Cancel" : "Close"
                 onClicked: tokenDialog.close()
             }
 
-            Item { Layout.fillWidth: true }
+            Item { Layout.fillWidth: true; visible: !discoverTokenAction.visible }
+            DialogActionButton {
+                id: discoverTokenAction
+                objectName: "discoverTokenButton"
+                Layout.fillWidth: true
+                visualRole: "primary"
+                visible: !tokenDialog.sendMode && !tokenDialog.addReady && !tokenDialog.queuedReceiveLink
+                enabled: visible && tokenDialog.contextValid && !root.backgroundSyncBusy
+                    && tokenDefinitionInput.text.trim().length > 0 && !tokenDialog.executionAttempt
+                    && (!tokenDialog.result || !tokenDialog.result.initializationState && tokenDialog.result.state !== "checking")
+                text: "Inspect token"
+                onClicked: root.backend.discoverToken(tokenDialog.accountId,tokenDefinitionInput.text.trim())
+            }
             DialogActionButton {
                 objectName: "continueReceivePayerDraftButton"
                 Layout.fillWidth: true
@@ -15273,7 +15317,8 @@ Rectangle {
         visible: !(root.dashboardEntryHolding && root.dashboardTargetAccount.length)
             && (root.operationPending
                 || (root.backend && root.backend.walletBusy)
-                || (root.backend && root.backend.accountBusy && !root.privateScanInFlight))
+                || (root.backend && root.backend.accountBusy && !root.privateScanInFlight
+                    && !root.assetsRefreshActive))
 
         anchors.fill: parent
         color: fieldTheme.scrim
