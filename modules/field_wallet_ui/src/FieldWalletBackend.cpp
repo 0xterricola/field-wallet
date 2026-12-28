@@ -8368,10 +8368,19 @@ void FieldWalletBackend::prepareAssociatedPrivateTokenCall(QString recipientOrLi
        m_autoSyncInFlight||m_autoSyncAwaitingStatus||!parseObject(tokenDiscoveryJson(),token)||token.value("state")!="ready"||
        token.value("associatedPrivateTokenReviewAvailable")!=true||token.value("accountKind")!="public"||
        accountKind()!="public"||token.value("accountId")!=accountId().toLower()||token.value("zoneId")!=m_readinessZone||
-       token.contains("requestState")||publicHoldingFor(token,"associated").value("holdingStatus")!="initialized"||
+       (token.contains("requestState")&&!(foreign&&token.value("requestState")=="verification_pending"))||publicHoldingFor(token,"associated").value("holdingStatus")!="initialized"||
        !amount||!isCanonicalU128(units)||units=="0"||
        (foreign ? !tokenReceiveRequestSyntax(recipientOrLink) :
          route!="public_associated_to_owned_private_token_v1"||!isHex64(recipientOrLink)||ownedAccountKind(accountsJson(),recipientOrLink)!="private"))return;
+    if(foreign){
+        token.insert("requestState","verifying_recipient");
+        const auto snapshot=compactJson(token),wallet=storagePath();
+        const auto discovery=m_tokenDiscoveryGeneration,context=m_requestContextGeneration;
+        setTokenDiscoveryJson(snapshot);
+        clearAssociatedTokenRecipient();
+        prepareForeignTokenAttempt(token,recipientOrLink,*amount,route,wallet,snapshot,context,discovery,10,QDeadlineTimer(240000));
+        return;
+    }
     token.insert("requestState","saving");
     const auto snapshot=compactJson(token),wallet=storagePath();
     const auto generation=m_requestContextGeneration;
@@ -8399,28 +8408,65 @@ void FieldWalletBackend::prepareForeignPrivateTokenTransfer(QString receiveReque
     QJsonObject token;
     const auto amount=field_wallet_ui::decimalToLe16Hex(units);
     if(!m_logos||walletState()!="open"||m_autoSyncInFlight||m_autoSyncAwaitingStatus||
-       !accountsLoaded()||!parseObject(tokenDiscoveryJson(),token)||token.contains("requestState")||
+       !accountsLoaded()||walletBusy()||walletSwitchBusy()||accountBusy()||
+       !parseObject(tokenDiscoveryJson(),token)||
+       (token.contains("requestState")&&token.value("requestState")!="verification_pending")||
+       token.value("state")!="ready"||
        token.value("foreignPrivateTokenReviewAvailable")!=true||token.value("holdingStatus")!="initialized"||
        token.value("accountId")!=accountId().toLower()||token.value("zoneId")!=m_readinessZone||
        token.value("accountKind")!=accountKind()||!tokenReceiveRequestSyntax(receiveRequest)||
        !amount||!isCanonicalU128(units)||units=="0")return;
-    token.insert("requestState","saving");
-    const auto snapshot=compactJson(token), wallet=storagePath();
-    const auto generation=m_requestContextGeneration;
+    token.insert("requestState","verifying_recipient");
+    const auto snapshot=compactJson(token),wallet=storagePath();
+    const auto discovery=m_tokenDiscoveryGeneration,context=m_requestContextGeneration;
     setTokenDiscoveryJson(snapshot);
-    auto done=[this,wallet,snapshot,generation,token](logos::AsyncResult<QString> reply) mutable {
-        if(wallet!=storagePath()||generation!=m_requestContextGeneration)return;
-        QJsonObject result;
-        const bool known=reply.ok()&&parseObject(reply.value,result)&&result.value("ok").isBool();
-        const bool saved=known&&result.value("ok").toBool()&&result.value("requestId").toVariant().toULongLong()>0;
-        if(snapshot==tokenDiscoveryJson()){
-            token.insert("requestState",saved?"queued":recipientVerificationPending(result)?"verification_pending":known&&!result.value("ok").toBool()?"refused":"unknown");
-                if (saved) token.insert("queuedRequestId", QString::number(result.value("requestId").toVariant().toULongLong()));
-            setTokenDiscoveryJson(compactJson(token));
+    prepareForeignTokenAttempt(token,receiveRequest,*amount,QString(),wallet,snapshot,context,discovery,10,QDeadlineTimer(240000));
+}
+
+// Only the explicit trusted pre-draft marker is safe to retry. Transport
+// failure or an ambiguous response might already have saved one draft:
+// never retry it. Keep exact link, amount and route in this scoped callback,
+// not in a public display object. Closing the view fences future slices.
+void FieldWalletBackend::prepareForeignTokenAttempt(QJsonObject token,QString receiveRequest,QString amount,QString route,
+    QString wallet,QString snapshot,quint64 context,quint64 discovery,unsigned remaining,QDeadlineTimer deadline)
+{
+    const auto current=[this,token,wallet,snapshot,context,discovery]{
+        return wallet==storagePath()&&context==m_requestContextGeneration&&discovery==m_tokenDiscoveryGeneration&&
+            snapshot==tokenDiscoveryJson()&&walletState()=="open"&&accountId().toLower()==token.value("accountId")&&
+            accountKind()==token.value("accountKind")&&m_readinessZone==token.value("zoneId");
+    };
+    if(!current())return;
+    if(!m_logos||deadline.hasExpired()||!accountsLoaded()||walletBusy()||walletSwitchBusy()||accountBusy()||
+       m_autoSyncInFlight||m_autoSyncAwaitingStatus){
+        token.insert("requestState","verification_pending");setTokenDiscoveryJson(compactJson(token));return;
+    }
+    auto done=[this,current,token,receiveRequest,amount,route,wallet,snapshot,context,discovery,remaining,deadline](logos::AsyncResult<QString> reply) mutable {
+        QJsonObject r;
+        const bool known=reply.ok()&&parseObject(reply.value,r)&&r.value("ok").isBool();
+        const bool saved=known&&r.value("ok")==true&&r.value("requestId").toVariant().toULongLong()>0;
+        // A close may race with completion. Never open a late review; saved
+        // or ambiguous draft remains discoverable in the original scope.
+        if(!current()){
+            if(wallet==storagePath()&&context==m_requestContextGeneration)refreshApprovals();
+            return;
         }
+        const bool pending=known&&r.size()==3&&recipientVerificationPending(r);
+        if(pending&&remaining>1&&!deadline.hasExpired()){
+            QTimer::singleShot(500,this,[this,current,token,receiveRequest,amount,route,wallet,snapshot,context,discovery,remaining,deadline]{
+                if(current())prepareForeignTokenAttempt(token,receiveRequest,amount,route,wallet,snapshot,context,discovery,remaining-1,deadline);
+            });
+            return;
+        }
+        token.insert("requestState",saved?"queued":pending?"verification_pending":known&&r.value("ok")==false?"refused":"unknown");
+        if(saved)token.insert("queuedRequestId",QString::number(r.value("requestId").toVariant().toULongLong()));
+        setTokenDiscoveryJson(compactJson(token));
         refreshApprovals();
     };
-    if(!queueForeignToken(m_logos->field_wallet,token,receiveRequest,*amount,done)){
+    if(route=="public_associated_to_foreign_private_token_v1"){
+        m_logos->field_wallet.wallet_prepare_associated_private_token_callAsyncResult(
+            token.value("accountId").toString(),token.value("zoneId").toString(),token.value("programId").toString(),
+            token.value("definitionId").toString(),receiveRequest,amount,route,done,Timeout(60000));
+    }else if(!route.isEmpty()||!queueForeignToken(m_logos->field_wallet,token,receiveRequest,amount,done)){
         token.insert("requestState","refused");setTokenDiscoveryJson(compactJson(token));
     }
 }

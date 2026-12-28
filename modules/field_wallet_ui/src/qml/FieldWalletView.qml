@@ -363,42 +363,104 @@ Rectangle {
             record.effectPreview.instructionHex === "01" + record.tokenDefinition
     }
     readonly property bool walletTokenInitialization: walletTokenIsInitialization(activeApproval)
+    property string walletFeeEntryKey: ""
+    property int walletRegistryAttempts: 0
+    property double walletRegistryDeadline: 0
+    property bool walletRegistryRetryPending: false
     property string walletFeeAutoPendingKey: ""
     property string walletFeeAttemptKey: ""
     property string programReviewOperation: "registry"
     function reviewProgramFee() {
         if (!approvalVisible || !activeApproval || !backend || approvalBusy ||
-                programSourceVerifying || approvalStatusUncertain) return
+                programSourceVerifying || approvalStatusUncertain || backgroundSyncBusy) return
         programReviewOperation = "fee"
         if (ownedPrivateTokenApproval)
             backend.reviewOwnedPrivateTokenFee(String(activeApproval.requestId), programFeeBuffer)
         else backend.reviewApprovalProgramFee(String(activeApproval.requestId), programFeeBuffer)
     }
     function checkWalletProgramFee() {
-        if (!approvalVisible || !walletTokenApproval || !backend || !activeApproval || approvalBusy || programSourceVerifying || approvalStatusUncertain)
+        if (!approvalVisible || !walletTokenApproval || !backend || !activeApproval || approvalBusy || programSourceVerifying || approvalStatusUncertain || backgroundSyncBusy)
             return
         if (programExecutionAvailable) {
             walletFeeAutoPendingKey = ""
             walletFeeAttemptKey = providerApprovalKey
             reviewProgramFee()
         } else if (programVerificationPossible) {
+            walletFeeAttemptKey = providerApprovalKey
+            walletRegistryAttempts = 1
+            walletRegistryDeadline = Date.now() + 240000
+            walletRegistryRetryPending = false
             requestProgramVerification(true)
             walletFeeAutoPendingKey = providerApprovalKey
             Qt.callLater(finishWalletFeeVerification)
         }
     }
-    function finishWalletFeeVerification() {
-        if (walletFeeAutoPendingKey && walletFeeAutoPendingKey === providerApprovalKey
-                && approvalVisible && walletTokenApproval && programExecutionAvailable
-                && !programSourceVerifying && !approvalBusy) {
-            walletFeeAutoPendingKey = ""
+    // One read-only fee attempt for this opened wallet draft. No automatic
+    // reprice after failure, buffer change, quote consumption or approval.
+    function beginWalletFeeOnOpen() {
+        if (!walletFeeEntryKey || walletFeeEntryKey !== providerApprovalKey || !approvalVisible || !walletTokenApproval)
+            return
+        if (approvalBusy || programSourceVerifying || backgroundSyncBusy || approvalStatusUncertain) return
+        walletFeeEntryKey = ""
+        if (!genericProgramFee && (programExecutionAvailable || programVerificationPossible))
             checkWalletProgramFee()
+    }
+    function finishWalletFeeVerification() {
+        beginWalletFeeOnOpen()
+        if (walletFeeAutoPendingKey && walletFeeAutoPendingKey === providerApprovalKey
+                && approvalVisible && walletTokenApproval && !programSourceVerifying && !approvalBusy && !backgroundSyncBusy) {
+            if (programExecutionAvailable) {
+                walletRegistryRetryPending = false
+                walletFeeAutoPendingKey = ""
+                checkWalletProgramFee()
+            } else if (backend && backend.approvalProgramVerificationJson) {
+                // Only the trusted read-only incomplete-history blocker can
+                // resume automatically. No automatic fee quote retries.
+                var pendingHistory = false
+                try {
+                    var reply = JSON.parse(backend.approvalProgramVerificationJson)
+                    pendingHistory = foreignTokenApproval && reply.ok === false &&
+                        reply.executionAuthorized === false && reply.requestId === String(activeApproval.requestId) &&
+                        reply.programId === activeApproval.publicProgramId && zoneBinding && reply.zoneId === zoneBinding.zoneId &&
+                        reply.publicationBlocker === "recipient_verification_in_progress"
+                } catch(e) {}
+                if (pendingHistory && walletRegistryAttempts < 10 && Date.now() < walletRegistryDeadline) {
+                    walletRegistryRetryPending = true
+                } else {
+                    walletRegistryRetryPending = false
+                    walletFeeAutoPendingKey = ""
+                }
+            }
+        }
+    }
+    Timer {
+        interval: 500
+        running: root.walletRegistryRetryPending && root.approvalVisible &&
+            root.walletFeeAutoPendingKey === root.providerApprovalKey && !root.approvalBusy &&
+            !root.programSourceVerifying && !root.backgroundSyncBusy && !root.approvalStatusUncertain
+        repeat: false
+        onTriggered: {
+            root.walletRegistryRetryPending = false
+            if (!root.approvalVisible || root.walletFeeAutoPendingKey !== root.providerApprovalKey ||
+                Date.now() >= root.walletRegistryDeadline || root.walletRegistryAttempts >= 10) {
+                root.walletFeeAutoPendingKey = ""
+                return
+            }
+            root.walletRegistryAttempts++
+            root.requestProgramVerification(true)
+            Qt.callLater(root.finishWalletFeeVerification)
         }
     }
     onProgramExecutionAvailableChanged: Qt.callLater(finishWalletFeeVerification)
     onProgramSourceVerifyingChanged: Qt.callLater(finishWalletFeeVerification)
     onApprovalBusyChanged: Qt.callLater(finishWalletFeeVerification)
     onBackgroundSyncBusyChanged: Qt.callLater(finishWalletFeeVerification)
+    Connections {
+        target: root.backend
+        ignoreUnknownSignals: true
+        function onApprovalProgramVerificationJsonChanged() { Qt.callLater(root.finishWalletFeeVerification) }
+    }
+
 
 
 
@@ -644,7 +706,7 @@ Rectangle {
         clearProgramVerification()
 
         programReviewOperation = forFee === true ? "fee" : "registry"
-        if (forFee !== true) walletFeeAutoPendingKey = ""
+        if (forFee !== true) { walletFeeAutoPendingKey = ""; walletRegistryRetryPending = false }
         programVerificationKey = providerApprovalKey
 
         backend.verifyApprovalProgramSource(
@@ -959,6 +1021,8 @@ Rectangle {
     onApprovalVisibleChanged: {
         if (!approvalVisible) {
             if (!pendingProgramSubmission) { programPendingRequestId=""; programPendingTerms="" }
+            walletRegistryRetryPending = false
+            walletFeeEntryKey = ""
             walletFeeAutoPendingKey = ""
             walletFeeAttemptKey = ""
             clearProgramVerification()
@@ -973,6 +1037,8 @@ Rectangle {
         target: root
 
         function onProviderApprovalKeyChanged() {
+            root.walletRegistryRetryPending = false
+            root.walletFeeEntryKey = ""
             root.walletFeeAutoPendingKey = ""
             root.walletFeeAttemptKey = ""
             root.clearProgramVerification()
@@ -981,6 +1047,8 @@ Rectangle {
         }
 
         function onStoragePathChanged() {
+            root.openedProviderApprovalKey = ""
+            root.walletFeeEntryKey = ""
             root.clearProgramVerification()
         }
     }
@@ -2852,6 +2920,29 @@ Rectangle {
         }
         return canonicalFungibleDeployment(zoneBinding.zoneId, program)
             ? publishedFungibleSymbol(record.tokenDefinition) : ""
+    }
+
+    function compactWalletTokenReview(record, quote) {
+        if (!record || record.walletToken !== true) return ""
+        var owner = transactionAccountLabel(record.accountId, record.accountKind)
+        var feeOnly = record.tokenRoute === "private_token_receive_link_v1"
+        if (walletTokenIsInitialization(record))
+            return (feeOnly ? "Network fee payer · " : "Fee payer · ") + owner +
+                (feeOnly ? " (fee only)\nHolding owner · " + transactionAccountLabel(record.tokenPrivateRecipient,"private") : "") +
+                "\nInitialize an empty " + (associatedTokenApproval ? "associated " : "") + "holding. No tokens transferred or minted."
+        var amount = quote && validFungibleRaw(quote.tokenAmountRaw) ? quote.tokenAmountRaw : requestedTokenRaw(record)
+        var destination = record.destinationHolding || record.tokenPrivateRecipient ||
+            (quote && (quote.recipient || quote.tokenActor)) ||
+            (record.effectPreview && String(record.effectPreview.instructionHex||"").slice(2,66))
+        var recipientKind = record.destinationKind === "foreign_private" || record.destinationKind === "owned_private" ||
+            foreignTokenApproval || (ownedPrivateTokenApproval && record.tokenRoute !== "private_to_public_token_v1") ? "private" : "public"
+        var recipient = foreignTokenApproval ? "Another private wallet · " + shortAccount(transactionDisplayAddress(destination))
+            : record.destinationKind==="associated" ? transactionAccountLabel(record.destinationOwner,"public") +
+                " · associated holding " + shortAccount(transactionDisplayAddress(destination))
+            : transactionAccountLabel(destination,recipientKind)
+        return (quote ? "Send · " : "Requested · ") + (amount ? fungibleAmountDisplay(amount,approvalPresentationSymbol) : "Amount unavailable") +
+            "\nFrom · " + owner + (record.sourceKind==="associated" ? " · associated holding" : "") +
+            "\nTo · " + recipient
     }
 
     function requestedTokenRaw(record) {
@@ -8921,7 +9012,16 @@ Rectangle {
         readonly property bool openingQueuedReview: requestStatus === "queued"
             && !!queuedRequestId && !queuedReceiveLink && !reviewHandoffTimedOut
         readonly property bool recipientChecking: !!associatedRecipient && associatedRecipient.state === "checking"
-        readonly property bool compactLoading: tokenLoading || recipientChecking || receiveLinkPreparing || openingQueuedReview || requestStatus === "saving"
+        readonly property bool foreignRecipientChecking: sendMode && foreignTokenDestination && requestStatus === "verifying_recipient"
+        readonly property bool foreignRecipientPaused: sendMode && foreignTokenDestination && requestStatus === "verification_pending"
+        function prepareForeignRecipient() {
+            if (!contextValid || root.privacyMode || !tokenRequestSyntax || !transferAmountRaw.length) return
+            if (selectedSource==="associated")
+                root.backend.prepareAssociatedPrivateTokenCall(tokenTransferRecipient.text.trim(),transferAmountRaw,"public_associated_to_foreign_private_token_v1")
+            else root.backend.prepareForeignPrivateTokenTransfer(tokenTransferRecipient.text.trim(),transferAmountRaw)
+        }
+
+        readonly property bool compactLoading: tokenLoading || recipientChecking || foreignRecipientChecking || receiveLinkPreparing || openingQueuedReview || requestStatus === "saving"
         readonly property bool tokenLoading: ((sendMode || receiveMode) && !result || !!result && result.state === "checking")
             && !root.backgroundSyncBusy
         function maybeOpenQueuedReview() {
@@ -8960,8 +9060,9 @@ Rectangle {
         anchors.centerIn: parent
         width: Math.min(addMode ? 460 : 520, root.width - 40)
         height: Math.min(
-            compactLoading ? (receiveLinkStage ? 242 : 184) : tokenHeader.implicitHeight
+            compactLoading ? (receiveLinkStage || foreignRecipientChecking ? 242 : 184) : tokenHeader.implicitHeight
                 + (queuedReceiveLink ? savedReceiveLinkNotice.implicitHeight
+                    : foreignRecipientPaused ? foreignRecipientPausedNotice.implicitHeight
                     : receiveLinkStage ? receiveRequestStage.implicitHeight
                     : addAddressStage ? tokenAddressLabel.implicitHeight + tokenDefinitionInput.implicitHeight + 9
                         + (tokenDiscoveryError.visible ? tokenDiscoveryError.implicitHeight + 9 : 0)
@@ -9252,14 +9353,14 @@ Rectangle {
               Layout.fillWidth: true
             id: tokenHeader
             objectName: "tokenHeader"
-            title: tokenDialog.receiveLinkPreparing ? "Checking token program history…" : tokenDialog.queuedReceiveLink ? "Draft saved" : tokenDialog.tokenLoading && tokenDialog.receiveMode ? "Checking token holding…" : tokenDialog.tokenLoading && tokenDialog.addMode ? "Inspecting token…" : tokenDialog.receiveMode && tokenDialog.result && tokenDialog.result.state === "ready" ? "Receive " + tokenDialog.receiveTokenName : tokenDialog.recipientChecking ? "Checking recipient…" : tokenDialog.requestStatus === "saving" ? "Saving request…" : tokenDialog.openingQueuedReview ? "Opening review…" : tokenDialog.sendMode ? "Send token" : tokenDialog.receiveMode ? "Receive token" : tokenDialog.trackedRecord ? "Token details" : "Add token"
-            subtitle: tokenDialog.queuedReceiveLink ? "Nothing signed or sent." : tokenDialog.compactLoading || tokenDialog.receiveLinkStage ? "" : tokenDialog.sendMode ? "Choose the recipient and amount." : tokenDialog.receiveMode ? "" : tokenDialog.trackedRecord ? "Inspect this token and its holdings." : tokenDialog.addReady ? "" : "Enter its token definition address."
+            title: tokenDialog.receiveLinkPreparing ? "Checking token program history…" : tokenDialog.queuedReceiveLink ? "Draft saved" : tokenDialog.tokenLoading && tokenDialog.receiveMode ? "Checking token holding…" : tokenDialog.tokenLoading && tokenDialog.addMode ? "Inspecting token…" : tokenDialog.receiveMode && tokenDialog.result && tokenDialog.result.state === "ready" ? "Receive " + tokenDialog.receiveTokenName : tokenDialog.recipientChecking || tokenDialog.foreignRecipientChecking || tokenDialog.foreignRecipientPaused ? "Checking recipient…" : tokenDialog.requestStatus === "saving" ? "Saving request…" : tokenDialog.openingQueuedReview ? "Opening review…" : tokenDialog.sendMode ? "Send token" : tokenDialog.receiveMode ? "Receive token" : tokenDialog.trackedRecord ? "Token details" : "Add token"
+            subtitle: tokenDialog.queuedReceiveLink ? "Nothing signed or sent." : tokenDialog.compactLoading || tokenDialog.receiveLinkStage || tokenDialog.foreignRecipientPaused ? "" : tokenDialog.sendMode ? "Choose the recipient and amount." : tokenDialog.receiveMode ? "" : tokenDialog.trackedRecord ? "Inspect this token and its holdings." : tokenDialog.addReady ? "" : "Enter its token definition address."
           }
 
           Text {
               id: tokenSyncNotice
               Layout.fillWidth: true
-              visible: root.backgroundSyncBusy && !tokenDialog.compactLoading && !tokenDialog.queuedReceiveLink && !tokenDialog.receiveLinkStage
+              visible: root.backgroundSyncBusy && !tokenDialog.compactLoading && !tokenDialog.queuedReceiveLink && !tokenDialog.receiveLinkStage && !tokenDialog.foreignRecipientPaused
               text: "Waiting for private state sync. Wallet operations resume when it finishes."
               color: root.secondary
               wrapMode: Text.Wrap
@@ -9299,7 +9400,7 @@ Rectangle {
           }
           Flickable {
             id: tokenScroll
-            visible: !tokenDialog.compactLoading && !tokenDialog.queuedReceiveLink && !tokenDialog.receiveLinkStage
+            visible: !tokenDialog.compactLoading && !tokenDialog.queuedReceiveLink && !tokenDialog.receiveLinkStage && !tokenDialog.foreignRecipientPaused
             enabled: !root.backgroundSyncBusy
             objectName: "tokenDialogScroll"
             Layout.fillWidth: true
@@ -9380,7 +9481,7 @@ Rectangle {
                 DialogActionButton {
                     objectName: "refreshPendingRecipientVerificationButton"
                     Layout.fillWidth: true
-                    visible: tokenDialog.requestStatus==="verification_pending"
+                    visible: tokenDialog.requestStatus==="verification_pending" && !tokenDialog.foreignRecipientPaused
                     text: "Check again"
                     enabled: visible && tokenDialog.contextValid && !root.backend.sendExecuteBusy
                     onClicked: root.backend.discoverToken(tokenDialog.accountId,tokenDialog.result.definitionId)
@@ -10100,11 +10201,7 @@ Rectangle {
                         enabled: tokenDialog.contextValid && !root.privacyMode && !tokenDialog.requestStatus &&
                             tokenDialog.tokenRequestSyntax && tokenDialog.transferAmountRaw.length>0
                         text: "Review token payment"
-                        onClicked: {
-                            if(tokenDialog.selectedSource==="associated")
-                                root.backend.prepareAssociatedPrivateTokenCall(tokenTransferRecipient.text.trim(),tokenDialog.transferAmountRaw,"public_associated_to_foreign_private_token_v1")
-                            else root.backend.prepareForeignPrivateTokenTransfer(tokenTransferRecipient.text.trim(),tokenDialog.transferAmountRaw)
-                        }
+                        onClicked: tokenDialog.prepareForeignRecipient()
                     }
                     DialogActionButton {
                         objectName: "prepareAssociatedTokenTransferButton"
@@ -10860,10 +10957,19 @@ Rectangle {
 
           }
 
+          Text {
+              id: foreignRecipientPausedNotice
+              objectName: "foreignRecipientPausedNotice"
+              Layout.fillWidth: true
+              visible: tokenDialog.foreignRecipientPaused
+              text: "The recipient history check reached its time limit. Resume checking to continue. Nothing has been signed or sent."
+              color: root.secondary
+              wrapMode: Text.WordWrap
+          }
           // Footer: Close left, Track in Assets right; always visible.
           RowLayout {
             id: tokenFooter
-            visible: !tokenDialog.compactLoading || tokenDialog.receiveLinkStage
+            visible: !tokenDialog.compactLoading || tokenDialog.receiveLinkStage || tokenDialog.foreignRecipientChecking
             objectName: "tokenFooter"
             Layout.fillWidth: true
             spacing: 10
@@ -10874,11 +10980,20 @@ Rectangle {
                 visualRole: "secondary"
                 Layout.preferredWidth: 100
                 enabled: !root.backend.sendExecuteBusy
-                text: tokenDialog.addAddressStage || tokenDialog.receiveLinkPreparing ? "Cancel" : "Close"
+                text: tokenDialog.foreignRecipientChecking ? "Stop checking" : tokenDialog.addAddressStage || tokenDialog.receiveLinkPreparing ? "Cancel" : "Close"
                 onClicked: tokenDialog.close()
             }
 
             Item { Layout.fillWidth: true; visible: !discoverTokenAction.visible }
+            DialogActionButton {
+                objectName: "resumeForeignRecipientCheck"
+                Layout.fillWidth: true
+                visualRole: "primary"
+                visible: tokenDialog.foreignRecipientPaused
+                enabled: visible && tokenDialog.contextValid && !root.backgroundSyncBusy && !root.privacyMode
+                text: "Resume checking"
+                onClicked: tokenDialog.prepareForeignRecipient()
+            }
               DialogActionButton {
                   objectName: "copyTokenReceiveLinkButton"
                   Layout.fillWidth: true
@@ -14486,7 +14601,9 @@ Rectangle {
             return
         if (backend && backend.clearProviderReview)
             backend.clearProviderReview()
+        if (walletTokenApproval) walletFeeEntryKey = expectedKey
         openedProviderApprovalKey = expectedKey
+        if (walletTokenApproval) Qt.callLater(beginWalletFeeOnOpen)
     }
 
     Popup {
@@ -15677,9 +15794,12 @@ Rectangle {
             property bool programAdvancedOpen: false
             readonly property bool submitting: root.publicProgramApproval && !!(root.backend && root.backend.approvalSubmitting)
             readonly property bool reviewingProgram: root.publicProgramApproval && !submitting &&
-                (root.programSourceVerifying || (!!root.walletFeeAutoPendingKey &&
+                (root.programSourceVerifying || (root.walletTokenApproval &&
+                 root.walletFeeEntryKey === root.providerApprovalKey && !!root.walletFeeEntryKey &&
+                 !root.approvalStatusUncertain) || (!!root.walletFeeAutoPendingKey &&
                  root.walletFeeAutoPendingKey === root.providerApprovalKey &&
-                 root.programExecutionAvailable && !root.approvalBusy))
+                 (root.programExecutionAvailable || root.walletRegistryRetryPending || !root.backend || !root.backend.approvalProgramVerificationJson)
+                 && !root.approvalBusy && !root.approvalStatusUncertain))
             readonly property bool processing: submitting || reviewingProgram
             Connections {
                 target: root
@@ -15690,7 +15810,7 @@ Rectangle {
                 : root.providerReviewCandidate ? (root.providerFeeReview ? 570 : 470)
                 : root.approvalIsKeycard && root.approvalExecutable ? 490 : 350
             height: Math.min(Math.max(0, parent.height - 24),
-                             processing ? 170 : Math.max(preferredHeight, approvalHeader.implicitHeight
+                             processing ? (reviewingProgram && root.walletTokenApproval ? 208 : 170) : Math.max(preferredHeight, approvalHeader.implicitHeight
                                  + approvalContent.implicitHeight + approvalFooter.implicitHeight
                                  + approvalReadiness.implicitHeight + 100
                                  + (approvalSyncNotice.visible ? approvalSyncNotice.implicitHeight + 14 : 0)
@@ -15712,7 +15832,7 @@ Rectangle {
                     id: approvalHeader
                     objectName: "providerApprovalHeader"
                     title: providerApprovalDialogBox.reviewingProgram
-                        ? (root.programReviewOperation === "fee" ? "Calculating fee…" : "Checking registry…")
+                        ? ((root.walletFeeEntryKey || root.programReviewOperation === "fee") ? "Calculating fee…" : "Checking registry…" )
                         : providerApprovalDialogBox.submitting
                         ? (root.walletTokenInitialization ? "Creating holding…" : "Submitting transaction…")
                         : root.walletTokenApproval
@@ -15766,7 +15886,9 @@ Rectangle {
                         color: root.primary
                         font.pixelSize: 12
                         text: visible && root.activeApproval
-                            ? root.walletTokenInitialization && !providerApprovalDialogBox.programAdvancedOpen
+                            ? root.walletTokenApproval && !providerApprovalDialogBox.programAdvancedOpen
+                            ? root.compactWalletTokenReview(root.activeApproval,root.genericProgramFee)
+                            : root.walletTokenInitialization && !providerApprovalDialogBox.programAdvancedOpen
                             ? (root.tokenLinkApproval ? "Network fee payer · " : "Fee payer · ") + root.transactionAccountLabel(root.activeApproval.accountId, root.privateSourceTokenApproval ? "private" : "public")
                               + (root.tokenLinkApproval ? " (fee only)\nHolding owner · " + root.transactionAccountLabel(root.activeApproval.tokenPrivateRecipient,"private") : "")
                               + "\nInitialize an empty " + (root.associatedTokenApproval ? "associated " : "") + "holding. No tokens transferred or minted."
@@ -15876,7 +15998,20 @@ Rectangle {
                         wrapMode: Text.Wrap
                         color: fieldTheme.warning
                         font.pixelSize: 12
-                        text: root.associatedTokenApproval
+                        text: root.walletTokenApproval && !providerApprovalDialogBox.programAdvancedOpen
+                            ? (root.foreignTokenApproval
+                                ? (root.privateSourceTokenApproval ? "Encrypted payment; recipient claims separately. Native fees and credits may change." :
+                                    "The recipient address and amount are public; recipient claims separately. " +
+                                    (root.associatedTokenApproval ? "Neither program image is bound at settlement." : "Public fee payer visible; code is not bound at settlement."))
+                                  + " The request links their initialization and public fee payer. A deployer upgrade or changed holding may strand tokens without automatic refund."
+                                : root.tokenLinkApproval ? "Initialization publicly links the private holding and public fee payer. The deployer can upgrade the program."
+                                : root.associatedPrivateTokenApproval ? "The recipient address and amount are public; private balance stays private. The proof binds the token image; associated program can be upgraded."
+                                : root.associatedTokenApproval ? "Both programs are mutable; the public transaction does not bind exact code at settlement."
+                                : root.privateSourceTokenApproval ? "Private fee reserve and up to four eligible native credits may change. The deployer can upgrade code."
+                                : root.ownedPrivateTokenApproval ? "The recipient address and amount are public on-chain; private balance stays private. The deployer can upgrade code."
+                                : root.programMutableToken ? "The deployer can upgrade this program; the public transaction does not bind exact code at settlement."
+                                : "Check the exact recipient and network fee.")
+                            : root.associatedTokenApproval
                             ? (root.associatedPrivateTokenApproval
                                 ? (root.foreignTokenApproval
                                     ? "The recipient address and amount are public in the payment message; the recipient claims separately. The request links their public initialization and fee payer. Neither program image is bound at settlement; upgrades or a changed holding may strand tokens without automatic refund."
@@ -16046,7 +16181,7 @@ Rectangle {
                                         ? "\nFee reserve (not a maximum) · " + root.formatBaseUnits(root.genericProgramFee.feeReserve)
                                             + "\nIncoming native credits · " + root.genericProgramFee.nativeClaimCount + " · " +
                                               root.formatBaseUnits(root.genericProgramFee.nativeClaimAmount)
-                                            + "\nUp to four eligible credits to your source account; fees and credits may change."
+                                            + " (up to 4; may change)"
                                         : "\nMaximum debit · " + root.formatBaseUnits(root.genericProgramFee.maxCharge)) : ""
                                 color: root.primary
                             }
@@ -16083,7 +16218,7 @@ Rectangle {
                         Layout.fillWidth: true
 
                         text: root.approvalError.length ? root.approvalError
-                            : "Fee could not be verified. Review fee to try again. Nothing signed or sent."
+                            : "Fee could not be verified. Retry fee review. Nothing signed or sent."
                         color: fieldTheme.error
                         font.pixelSize: 9
                         wrapMode: Text.Wrap
@@ -16547,6 +16682,16 @@ Rectangle {
                     running: visible
                 }
 
+                DialogActionButton {
+                    objectName: "walletTokenQuoteLater"
+                    Layout.alignment: Qt.AlignHCenter
+                    Layout.preferredWidth: 110
+                    visible: providerApprovalDialogBox.reviewingProgram && root.walletTokenApproval
+                    text: "Later"
+                    visualRole: "secondary"
+                    onClicked: root.openedProviderApprovalKey = ""
+                }
+
                 // Footer: fixed during review. Later and Reject on the left,
                 // the one primary action on the right.
                 RowLayout {
@@ -16674,7 +16819,7 @@ Rectangle {
                             Layout.fillHeight: true
                             visible: root.walletTokenApproval && !root.genericProgramFee
                             visualRole: "primary"
-                            text: root.approvalBusy ? "Checking status…" : root.programSourceVerifying ? "Calculating…" : root.approvalStatusUncertain ? "Check status" : "Review fee"
+                            text: root.approvalBusy ? "Checking status…" : root.programSourceVerifying ? "Calculating…" : root.approvalStatusUncertain ? "Check status" : "Retry fee review"
                             enabled: !root.programSourceVerifying && !root.approvalBusy
                                 && (root.approvalStatusUncertain || root.programExecutionAvailable || root.programVerificationPossible)
                             onClicked: {
@@ -16709,6 +16854,7 @@ Rectangle {
 
                         id: approvalReadiness
                         objectName: "programApprovalReadiness"
+                        visible: !root.walletTokenApproval || providerApprovalDialogBox.processing || !root.genericProgramFee || root.approvalError.length > 0
                         text: providerApprovalDialogBox.submitting
                             ? "Keep Field Wallet open."
                             : providerApprovalDialogBox.reviewingProgram

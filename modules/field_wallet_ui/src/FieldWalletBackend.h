@@ -191,6 +191,9 @@ public slots:
 
 private:
     void loadTokenReceiveLinkAttempt(unsigned remaining,QDeadlineTimer deadline);
+    void prepareForeignTokenAttempt(QJsonObject token,QString receiveRequest,QString amount,QString route,
+        QString wallet,QString snapshot,quint64 contextGeneration,quint64 discoveryGeneration,
+        unsigned remaining,QDeadlineTimer deadline);
     void queueTokenRequest(bool transfer);
     void reviewProgramFeeImpl(QString requestId, int bufferPercent, bool privateRoute);
     void executeProgramImpl(QString requestId, QString digest, bool privateRoute);

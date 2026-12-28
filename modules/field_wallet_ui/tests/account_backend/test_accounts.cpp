@@ -3673,13 +3673,25 @@ private slots:
         publish();
         st.associatedPrivatePrepareReply=account_test::encode(QJsonObject{{"ok",false},{"code","recipient_verification_in_progress"},{"retryable",true}});
         backend.prepareAssociatedPrivateTokenCall(link,"1","public_associated_to_foreign_private_token_v1");
-        QCOMPARE(tokenView(backend).value("requestState"),QJsonValue("verification_pending"));
+        QCOMPARE(tokenView(backend).value("requestState"),QJsonValue("verifying_recipient"));
         QCOMPARE(st.associatedPrepareCalls,3);
+        const auto exact=st.associatedPrepareArgs;
         backend.prepareAssociatedPrivateTokenCall(link,"1","public_associated_to_foreign_private_token_v1");
-        QCOMPARE(st.associatedPrepareCalls,3); // no automatic or repeated prepare while waiting
-        publish(); // user-initiated inspection is read-only
-        QCOMPARE(st.associatedPrepareCalls,3);
+        QCOMPARE(st.associatedPrepareCalls,3); // no duplicate manual prepare
+        st.associatedPrivatePrepareReply.clear();
+        QTRY_COMPARE(st.associatedPrepareCalls,4);
+        QCOMPARE(st.associatedPrepareArgs,exact);
+        QCOMPARE(tokenView(backend).value("requestState"),QJsonValue("queued"));
+        publish();
+        st.associatedPrivatePrepareReply=account_test::encode(QJsonObject{{"ok",false},{"code","recipient_verification_in_progress"},{"retryable",true}});
+        backend.prepareAssociatedPrivateTokenCall(link,"1","public_associated_to_foreign_private_token_v1");
+        QCOMPARE(tokenView(backend).value("requestState"),QJsonValue("verifying_recipient"));
+        QCOMPARE(st.associatedPrepareCalls,5);
+        publish(); // close/rediscovery fences scheduled retry
+        QTest::qWait(650);
+        QCOMPARE(st.associatedPrepareCalls,5);
         QVERIFY(!tokenView(backend).contains("requestState"));
+        st.associatedPrivatePrepareReply.clear();
         backend.selectAccount(privateId);account_test::finishAllReadiness();
         auto p=privateTokenReply(privateId,definition,"initialized","42");
         p.insert("programId",program);p.insert("zoneId",testnet);p.insert("programEvidence","published_mutable_artifact");
@@ -3802,8 +3814,44 @@ private slots:
         QCOMPARE(tokenView(backend).value("requestState"),QJsonValue("queued"));
         backend.prepareForeignPrivateTokenTransfer(request,"5");
         QCOMPARE(st.foreignTokenPrepares,1);
+        const QString pending=QStringLiteral(R"({"ok":false,"code":"recipient_verification_in_progress","retryable":true})");
+        discover();st.foreignTokenPrepareReply=pending;
+        backend.prepareForeignPrivateTokenTransfer(request,"5");
+        QCOMPARE(st.foreignTokenPrepares,2);
+        QCOMPARE(tokenView(backend).value("requestState"),QJsonValue("verifying_recipient"));
+        const auto exact=st.lastForeignToken;
+        st.foreignTokenPrepareReply.clear();
+        QTRY_COMPARE(st.foreignTokenPrepares,3);
+        QCOMPARE(st.lastForeignToken,exact);
+        QCOMPARE(tokenView(backend).value("requestState"),QJsonValue("queued"));
+        discover();st.foreignTokenPrepareReply=QStringLiteral("{}");
+        backend.prepareForeignPrivateTokenTransfer(request,"5");
+        QCOMPARE(st.foreignTokenPrepares,4);
+        QCOMPARE(tokenView(backend).value("requestState"),QJsonValue("unknown"));
+        QTest::qWait(650);QCOMPARE(st.foreignTokenPrepares,4); // ambiguous cannot retry
+        discover();st.foreignTokenPrepareReply=pending;
+        backend.prepareForeignPrivateTokenTransfer(request,"5");backend.clearTokenDiscovery();
+        QTest::qWait(650);QCOMPARE(st.foreignTokenPrepares,5);
+        QVERIFY(backend.tokenDiscoveryJson().isEmpty());
+        st.foreignTokenPrepareReply.clear();
         reply.insert("programId",QString(64,'7'));discover();
         QVERIFY(!tokenView(backend).contains("foreignPrivateTokenReviewAvailable"));
+        // Direct private source uses the same exact path and bounded marker.
+        st.inventories[st.storage].append(account_test::account(privateId,"private"));
+        backend.refreshWallet();account_test::finishAllReadiness();backend.selectAccount(privateId);account_test::finishAllReadiness();
+        auto privateReply=privateTokenReply(privateId,definition,"initialized","42");
+        privateReply.insert("programId",program);privateReply.insert("zoneId",testnet);
+        privateReply.insert("programEvidence","published_mutable_artifact");
+        privateReply.insert("tokenReviewAvailable",true);privateReply.insert("foreignPrivateTokenReviewAvailable",true);
+        st.tokenReplies[definition]=account_test::encode(privateReply);backend.discoverToken(privateId,definition);drainTokens();
+        st.foreignTokenPrepareReply=pending;
+        backend.prepareForeignPrivateTokenTransfer(request,"7");
+        QCOMPARE(st.foreignTokenPrepares,6);
+        QCOMPARE(tokenView(backend).value("requestState"),QJsonValue("verifying_recipient"));
+        st.foreignTokenPrepareReply.clear();
+        QTRY_COMPARE(st.foreignTokenPrepares,7);
+        QCOMPARE(st.lastForeignToken,QStringList({privateId,testnet,program,definition,request,"07"+QString(30,'0')}));
+        QCOMPARE(tokenView(backend).value("requestState"),QJsonValue("queued"));
     }
     void tokenLinkReadAndPrepareStayWalletAccountScoped() {
         const QString testnet="52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb";
