@@ -1161,7 +1161,7 @@ Rectangle {
             return "Initialize " + token + " · For " + source
         }
         var raw=fee && validFungibleRaw(fee.tokenAmountRaw) ? fee.tokenAmountRaw : le16ToDecimal(a.tokenAmountLe16 || "")
-        var amount=raw ? (token === "Token" ? raw + " raw token units" : fungibleAmountDisplay(raw,token)) : token
+        var amount=raw ? fungibleAmountDisplay(raw,token) : token
         var destination=/_foreign_private_token_v1$/.test(a.tokenRoute || "") ? "Another private wallet"
             : activityNamedAccount(a.destinationOwner || a.tokenPrivateRecipient || a.destinationHolding || a.destinationInput || (fee && (fee.tokenActor || fee.recipient)))
         return amount + " · From " + source + " → " + destination
@@ -2445,7 +2445,7 @@ Rectangle {
     function activityFungibleSymbol(entry) {
         if (!entry || !zoneBinding || zoneBinding.pendingReopen === true)
             return ""
-        var program = entry.kind === "private_receipt" && entry.creditKind === "token"
+        var program = entry.kind === "token_transfer" ? entry.tokenProgramId : entry.kind === "private_receipt" && entry.creditKind === "token"
             ? entry.tokenProgram : entry.kind === "public_program_call_review" && entry.tokenAction
             ? entry.programId : ""
         if (entry.kind === "public_program_call_review" &&
@@ -2455,11 +2455,12 @@ Rectangle {
                 program === "b1299858809b9be2983f9bb716da31c376bcc5057fb3b6ff22a30ea6e79a5541")
             program = "d7938095a321baf0b3acfd5837434c0694e32afeb3a948f1725fe3215997d6c9"
         return canonicalFungibleDeployment(zoneBinding.zoneId, program)
-            ? publishedFungibleSymbol(entry.tokenDefinition) : ""
+            ? publishedFungibleSymbol(entry.kind === "token_transfer" ? entry.tokenDefinitionId : entry.tokenDefinition) : ""
     }
     function activityRawTokenAmount(entry) {
         if (!activityFungibleSymbol(entry)) return ""
         var raw = entry.kind === "private_receipt" ? entry.amountBaseUnits
+            : entry.kind === "token_transfer" ? le16ToDecimal(entry.amountLe16Hex)
             : entry.tokenAction === "token_transfer" ? le16ToDecimal(entry.tokenAmountLe16) : ""
         return validFungibleRaw(raw) ? raw : ""
     }
@@ -2470,8 +2471,7 @@ Rectangle {
         if (!entry) return "—"
         if (entry.creditKind === "token") {
             var symbol = activityFungibleSymbol(entry)
-            return symbol ? fungibleAmountDisplay(entry.amountBaseUnits, symbol)
-                : String(entry.amountBaseUnits || "") + " raw token units"
+            return fungibleAmountDisplay(entry.amountBaseUnits, symbol)
         }
         return formatBaseUnits(entry.amountBaseUnits)
     }
@@ -2530,7 +2530,7 @@ Rectangle {
             ? formatBaseUnits(entry.actualFee) : receiptAmount(entry)
         if (entry.tokenAction === "token_initialize") return activityFungibleSymbol(entry) || ""
         if (entry.tokenAction === "token_transfer") return activityTokenAmount(entry)
-        if (entry.kind === "token_transfer") return le16ToDecimal(entry.amountLe16Hex) + " raw units"
+        if (entry.kind === "token_transfer") return fungibleAmountDisplay(le16ToDecimal(entry.amountLe16Hex), activityFungibleSymbol(entry))
         if (entry.kind === "token_initialize_holding" || entry.kind === "public_program_call_review" || entry.kind === "public_program_proposal") return ""
         return formatBaseUnits(le16ToDecimal(entry.amountLe16Hex))
     }
@@ -2776,7 +2776,7 @@ Rectangle {
         if ((asset.programEvidence !== "published_mutable_artifact"
                 && asset.programEvidence !== "published_immutable_artifact") || asset.decimals !== 18
                 || (asset.symbol !== "TKNA" && asset.symbol !== "TKNB"))
-            return groupDigits(raw) + " raw units"
+            return groupDigits(raw) + " raw units (precision unavailable)"
         var digits = raw.padStart(19, "0")
         var whole = digits.slice(0, -18)
         var fraction = digits.slice(-18).replace(/0+$/, "")
@@ -2814,6 +2814,43 @@ Rectangle {
     readonly property string approvalFungibleSymbol: activeApproval ? reviewedFungibleSymbol(
         activeApproval.tokenDefinition,associatedTokenApproval && associatedApprovalTerms ? associatedApprovalTerms.tokenTrust : programTokenTrust) : ""
 
+    // Published precision is an identity-level display fact, not a live
+    // program verification. Before fee review show the requested amount using
+    // the exact pinned definition/zone/program only. The existing source,
+    // simulation and consent gates remain independent.
+    function requestedFungibleSymbol(record) {
+        if (!record || record.walletToken !== true || !zoneBinding || zoneBinding.pendingReopen !== false
+                || (record.zoneId && record.zoneId !== zoneBinding.zoneId))
+            return ""
+        var route = String(record.tokenRoute || "")
+        var program = record.publicProgramId
+        if (route === "public_associated_token_v1" ||
+                route === "public_associated_to_owned_private_token_v1" ||
+                route === "public_associated_to_foreign_private_token_v1") {
+            if (record.tokenProgramId !== "d7938095a321baf0b3acfd5837434c0694e32afeb3a948f1725fe3215997d6c9"
+                    || record.ataProgramId !== "b1299858809b9be2983f9bb716da31c376bcc5057fb3b6ff22a30ea6e79a5541"
+                    || (program !== record.tokenProgramId && program !== record.ataProgramId))
+                return ""
+            program = record.tokenProgramId
+        }
+        return canonicalFungibleDeployment(zoneBinding.zoneId, program)
+            ? publishedFungibleSymbol(record.tokenDefinition) : ""
+    }
+
+    function requestedTokenRaw(record) {
+        if (!record || record.walletToken !== true || walletTokenIsInitialization(record)) return ""
+        var hex = record.effectPreview ? String(record.effectPreview.instructionHex || "") : ""
+        var units = String(record.tokenAmountLe16 || "")
+        // Legacy direct token transfer carries exact u128 in the instruction.
+        if (!units && /^02[0-9a-f]{96}$/.test(hex)) units = hex.slice(66)
+        if (!/^[0-9a-f]{32}$/.test(units) || !hex.endsWith(units)) return ""
+        var raw = le16ToDecimal(units)
+        return validFungibleRaw(raw) ? raw : ""
+    }
+
+    readonly property string approvalPresentationSymbol: approvalFungibleSymbol ||
+        (!genericProgramFee ? requestedFungibleSymbol(activeApproval) : "")
+
     function validFungibleRaw(raw) {
         return isDecimalString(raw)&&raw===stripLeadingZeros(raw)&&raw!=="0"&&
             compareDecimal(raw,"340282366920938463463374607431768211455")<=0
@@ -2847,7 +2884,7 @@ Rectangle {
     function fungibleAmountDisplay(raw,symbol) {
         if(!validFungibleRaw(raw))return "Amount unavailable"
         var input=fungibleRawToInput(raw,symbol)
-        if(symbol!=="TKNA"&&symbol!=="TKNB")return input+" raw units"
+        if(symbol!=="TKNA"&&symbol!=="TKNB")return input+" raw units (precision unavailable)"
         var parts=input.split(".")
         return groupDigits(parts[0])+(parts.length>1?"."+parts[1]:"")+" "+symbol
     }
@@ -3080,14 +3117,14 @@ Rectangle {
                     ? "Incoming intent" : "Outgoing intent"
 
             var fee = "Network fee: " +
-                      observation.receipt.chargedFee + " raw units"
+                      formatBaseUnits(observation.receipt.chargedFee)
 
             if (transfer.feePayerOwned === true)
                 fee += " (wallet payer)"
             else if (transfer.feePayerOwned === false)
                 fee += " (external payer)"
 
-            return label + " · " + transfer.rawAmount + " raw units\n" +
+            return label + " · " + formatBaseUnits(transfer.rawAmount) + "\n" +
                    "Execution: " + observation.receipt.outcome +
                    " · Credit delivery unverified\n" + fee
         }
@@ -5570,7 +5607,8 @@ Rectangle {
                                         font.pixelSize: 13
                                         font.weight: Font.DemiBold
                                         wrapMode: Text.WrapAnywhere
-                                        Layout.maximumWidth: Math.max(80, activityList.width * 0.38)
+                                        Layout.maximumWidth: Math.max(80, activityList.width * 0.45)
+                                        Layout.alignment: Qt.AlignRight
                                         horizontalAlignment: Text.AlignRight
                                     }
                                 }
@@ -5597,6 +5635,44 @@ Rectangle {
                                         topic: "receipts"
                                         visible: modelData.outcome === "included" && !root.privacyMode
                                     }
+                            FieldActionButton {
+                                id: activityCheckButton
+                                objectName: "activityCheckStatus"
+                                visible: modelData.pollable
+                                readonly property bool checking: !!root.backend && root.backend.walletPollBusy
+                                    && root.checkingActivityRequestId === String(modelData.requestId)
+                                Layout.preferredWidth: 105
+                                Layout.preferredHeight: 26
+                                Layout.alignment: Qt.AlignRight
+                                text: checking ? "Checking…" : "Check status"
+                                enabled: !!root.backend && !root.backend.walletPollBusy
+                                    && root.walletState === "open" && !root.privacyMode
+                                Accessible.name: "Check transaction status"
+                                Accessible.description: checking ? "Checking this transaction" : "Read the sequencer execution receipt"
+                                contentItem: Item {
+                                  Row {
+                                    spacing: 4
+                                    anchors.centerIn: parent
+                                    FieldBusyIndicator {
+                                        objectName: "activityCheckSpinner"
+                                        width: 14; height: 14; padding: 0
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        running: activityCheckButton.checking
+                                        visible: running
+                                    }
+                                    Text {
+                                        text: activityCheckButton.text
+                                        color: activityCheckButton.enabled || activityCheckButton.checking ? root.cyan : root.secondary
+                                        font.pixelSize: 11
+                                        anchors.verticalCenter: parent.verticalCenter
+                                    }
+                                  }
+                                }
+                                onClicked: {
+                                    root.checkingActivityRequestId = String(modelData.requestId)
+                                    root.backend.pollWalletTransaction(Number(modelData.requestId))
+                                }
+                            }
                                 }
                                 Text {
                                     objectName: "activityCounterparty"
@@ -5749,43 +5825,7 @@ Rectangle {
                                 }
                             }
 
-                            FieldActionButton {
-                                id: activityCheckButton
-                                objectName: "activityCheckStatus"
-                                visible: modelData.pollable
-                                readonly property bool checking: !!root.backend && root.backend.walletPollBusy
-                                    && root.checkingActivityRequestId === String(modelData.requestId)
-                                Layout.preferredWidth: 105
-                                Layout.preferredHeight: 32
-                                text: checking ? "Checking…" : "Check status"
-                                enabled: !!root.backend && !root.backend.walletPollBusy
-                                    && root.walletState === "open" && !root.privacyMode
-                                Accessible.name: "Check transaction status"
-                                Accessible.description: checking ? "Checking this transaction" : "Read the sequencer execution receipt"
-                                contentItem: Item {
-                                  Row {
-                                    spacing: 4
-                                    anchors.centerIn: parent
-                                    FieldBusyIndicator {
-                                        objectName: "activityCheckSpinner"
-                                        width: 14; height: 14; padding: 0
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        running: activityCheckButton.checking
-                                        visible: running
-                                    }
-                                    Text {
-                                        text: activityCheckButton.text
-                                        color: activityCheckButton.enabled || activityCheckButton.checking ? root.cyan : root.secondary
-                                        font.pixelSize: 11
-                                        anchors.verticalCenter: parent.verticalCenter
-                                    }
-                                  }
-                                }
-                                onClicked: {
-                                    root.checkingActivityRequestId = String(modelData.requestId)
-                                    root.backend.pollWalletTransaction(Number(modelData.requestId))
-                                }
-                            }
+
                             }
                         }
                     }
@@ -8503,8 +8543,9 @@ Rectangle {
                     ? "Recipient:\n"
                         + root.publicAddress(cancelPendingDialog.request.destinationAccountId)
                         + "\n\nAmount:\n"
-                        + root.formatBaseUnits(root.le16ToDecimal(
-                            cancelPendingDialog.request.amountLe16Hex))
+                        + (cancelPendingDialog.request.kind === "token_transfer"
+                            ? root.activityHeadlineAmount(cancelPendingDialog.request)
+                            : root.formatBaseUnits(root.le16ToDecimal(cancelPendingDialog.request.amountLe16Hex)))
                     : ""
                 color: root.secondary
                 font.pixelSize: 12
@@ -10087,16 +10128,31 @@ Rectangle {
                             "Action · Send "
                             + root.fungibleAmountDisplay(root.le16ToDecimal(tokenDialog.transferPreflight.amountLe16Hex),tokenDialog.transferSymbol)
                             + "\nToken definition · "
-                            + root.publicAddress(tokenDialog.transferPreflight.definitionId)
+                            + root.shortAccount(root.publicAddress(tokenDialog.transferPreflight.definitionId))
                             + "\nToken program · "
-                            + root.publicAddress(tokenDialog.transferPreflight.programId)
+                            + root.shortAccount(root.publicAddress(tokenDialog.transferPreflight.programId))
                             + "\nRecipient · "
-                            + root.publicAddress(tokenDialog.transferPreflight.destinationAccountId)
+                            + root.shortAccount(root.publicAddress(tokenDialog.transferPreflight.destinationAccountId))
                             + "\nNetwork · " + root.sendNetworkLabel
-                            + "\nNative fee payer · " + tokenDialog.transferFeeReview.payer
+                            + "\nNative fee payer · " + root.shortAccount(tokenDialog.transferFeeReview.payer)
                             + "\n" + root.feeBreakdownText(
                                 tokenDialog.transferFeeReview, "0", root.liveBalanceRaw)
                         color: root.primary
+                        textFormat: Text.PlainText
+                        wrapMode: Text.WrapAnywhere
+                    }
+
+                    Text {
+                        objectName: "legacyTokenExactReviewDetails"
+                        Layout.fillWidth: true
+                        visible: tokenDialog.transferFeeReview !== null && tokenDialog.tokenDetailsExpanded
+                        text: !visible ? "" : "Token definition · " + root.publicAddress(tokenDialog.transferPreflight.definitionId)
+                            + "\nToken program · " + root.publicAddress(tokenDialog.transferPreflight.programId)
+                            + "\nRecipient · " + root.publicAddress(tokenDialog.transferPreflight.destinationAccountId)
+                            + "\nNative fee payer · " + tokenDialog.transferFeeReview.payer
+                            + "\nExact token amount · " + root.le16ToDecimal(tokenDialog.transferPreflight.amountLe16Hex) + " raw units"
+                        color: root.secondary
+                        font.pixelSize: 11
                         textFormat: Text.PlainText
                         wrapMode: Text.WrapAnywhere
                     }
@@ -11970,6 +12026,7 @@ Rectangle {
                             Layout.fillWidth: true
                             text: "Review token " + (root.walletTokenIsInitialization(modelData)
                                 ? "holding creation" : "transaction") + " · #" + modelData.requestId
+                                + (root.requestedTokenRaw(modelData) ? "\n" + root.fungibleAmountDisplay(root.requestedTokenRaw(modelData),root.requestedFungibleSymbol(modelData)) : "")
                                 + (modelData.tokenRoute === "private_token_receive_link_v1"
                                     ? "\nHolding · " + root.transactionAccountLabel(modelData.tokenPrivateRecipient,"private") : "")
                             onClicked: root.openWalletProgramDraft(modelData.requestId)
@@ -15463,7 +15520,7 @@ Rectangle {
                         : root.walletTokenApproval
                         ? (root.walletTokenInitialization ? "Create token holding" : "Review token transaction")
                         : root.publicProgramApproval ? "Program request" : "Transaction request"
-                    subtitle: root.walletTokenApproval ? (root.approvalFungibleSymbol || root.publishedFungibleSymbol(root.activeApproval ? root.activeApproval.tokenDefinition : "") || "Fungible token") + " · " + root.compactNetworkLabel
+                    subtitle: root.walletTokenApproval ? (root.approvalPresentationSymbol || "Fungible token") + " · " + root.compactNetworkLabel
                         : root.activeApproval
                         ? "Requested by " + root.safeAppIdentity(root.activeApproval.moduleName)
                             + (!root.publicProgramApproval && root.activeApproval.moduleInstance ? " / " + root.safeAppIdentity(root.activeApproval.moduleInstance) : "")
@@ -15521,13 +15578,13 @@ Rectangle {
                                 ? "Fee payer · " + root.transactionAccountLabel(root.activeApproval.accountId,"public")
                                   + "\nNetwork · " + root.compactNetworkLabel
                                   + "\n" + (root.activeApproval.associatedOperation==="initialize" ? "Create a token holding. No tokens transferred or minted."
-                                      : "Send · " + root.fungibleAmountDisplay(root.le16ToDecimal(root.activeApproval.tokenAmountLe16),root.approvalFungibleSymbol)
+                                      : "Send · " + root.fungibleAmountDisplay(root.le16ToDecimal(root.activeApproval.tokenAmountLe16),root.approvalPresentationSymbol)
                                         + "\nTo · " + (root.associatedPrivateTokenApproval
-                                            ? root.transactionAccountLabel(root.activeApproval.destinationHolding,"private")
+                                            ? (root.foreignTokenApproval ? "Another private wallet · " + root.shortAccount(root.transactionDisplayAddress(root.activeApproval.destinationHolding)) : root.transactionAccountLabel(root.activeApproval.destinationHolding,"private"))
                                             : (root.activeApproval.destinationKind==="associated"
-                                                ? "Associated holding " + root.base58FromAccountHex(root.activeApproval.destinationHolding)
+                                                ? "Associated holding " + root.shortAccount(root.base58FromAccountHex(root.activeApproval.destinationHolding))
                                                     + "\nRecipient owner · " + root.shortAccount(root.base58FromAccountHex(root.activeApproval.destinationOwner))
-                                                : "Public holding " + root.base58FromAccountHex(root.activeApproval.destinationHolding))))
+                                                : "Public holding " + root.shortAccount(root.base58FromAccountHex(root.activeApproval.destinationHolding)))))
                                   + "\nDefinition · " + root.shortAccount(root.base58FromAccountHex(root.activeApproval.tokenDefinition))
                                   + "\nAllowance · None"
                                   + (root.associatedApprovalTerms ? "\nToken and associated program sources matched by Field." : "\nCheck program evidence and fee.")
@@ -15540,42 +15597,65 @@ Rectangle {
                                 : root.genericProgramFee
                                 ? (root.programMutableToken ? "\nCode · Simulation checked the reviewed mutable image" : "\nCode  ·  Simulation checked the immutable program image")
                                   + ((root.privateTokenInitialize || root.tokenLinkApproval)
-                                    ? "\nDefinition · " + root.genericProgramFee.tokenDefinition + "\nInitialize an empty private holding. No tokens transferred or minted.\nAllowance · None" + (root.tokenLinkApproval ? "\nRecipient · " + root.transactionAccountLabel(root.genericProgramFee.recipient,"private") : "")
+                                    ? "\nDefinition · " + root.shortAccount(root.base58FromAccountHex(root.genericProgramFee.tokenDefinition)) + "\nInitialize an empty private holding. No tokens transferred or minted.\nAllowance · None" + (root.tokenLinkApproval ? "\nRecipient · " + root.transactionAccountLabel(root.genericProgramFee.recipient,"private") : "")
                                     : root.ownedPrivateTokenApproval
-                                    ? "\nDefinition · " + root.genericProgramFee.tokenDefinition
-                                      + "\nSend · " + root.fungibleAmountDisplay(root.genericProgramFee.tokenAmountRaw,root.approvalFungibleSymbol)
+                                    ? "\nDefinition · " + root.shortAccount(root.base58FromAccountHex(root.genericProgramFee.tokenDefinition))
+                                      + "\nSend · " + root.fungibleAmountDisplay(root.genericProgramFee.tokenAmountRaw,root.approvalPresentationSymbol)
                                       + "\nRecipient · " + root.transactionAccountLabel(root.genericProgramFee.recipient, root.genericProgramFee.recipientKind === "public" ? "public" : "private")
-                                      + "\n" + root.transactionDisplayAddress(root.genericProgramFee.recipient)
                                       + "\nAllowance · None"
                                     : root.genericProgramFee.effectScope === "public_token_pair_v1"
-                                    ? "\nDefinition  ·  " + root.genericProgramFee.tokenDefinition
+                                    ? "\nDefinition  ·  " + root.shortAccount(root.base58FromAccountHex(root.genericProgramFee.tokenDefinition))
                                       + (root.genericProgramFee.tokenAmountRaw
-                                         ? "\nSend  ·  " + root.fungibleAmountDisplay(root.genericProgramFee.tokenAmountRaw,root.approvalFungibleSymbol)
-                                           + "\nRecipient  ·  " + root.genericProgramFee.tokenActor
+                                         ? "\nSend  ·  " + root.fungibleAmountDisplay(root.genericProgramFee.tokenAmountRaw,root.approvalPresentationSymbol)
+                                           + "\nRecipient  ·  " + root.transactionAccountLabel(root.genericProgramFee.tokenActor,"public")
                                          : "\nInitialize an empty holding for this signer")
                                       + "\nAllowance  ·  None"
                                     : "\nScope  ·  Only this signer's record in this program")
                                   + "\nNative spending  ·  Network fees only"
-                                : (root.privateTokenInitialize || root.tokenLinkApproval) ? "\nDefinition · " + root.activeApproval.tokenDefinition + "\nInitialize an empty private holding. Check Registry and fee." + (root.tokenLinkApproval ? "\nRecipient · " + root.transactionAccountLabel(root.activeApproval.tokenPrivateRecipient,"private") : "")
+                                : (root.privateTokenInitialize || root.tokenLinkApproval) ? "\nDefinition · " + root.shortAccount(root.base58FromAccountHex(root.activeApproval.tokenDefinition)) + "\nInitialize an empty private holding. Check Registry and fee." + (root.tokenLinkApproval ? "\nRecipient · " + root.transactionAccountLabel(root.activeApproval.tokenPrivateRecipient,"private") : "")
                                 : root.ownedPrivateTokenApproval && root.activeApproval.effectPreview &&
                                     /^[0-9a-f]{98}$/.test(root.activeApproval.effectPreview.instructionHex) &&
                                     root.activeApproval.effectPreview.instructionHex.slice(0,66) === "02" + root.activeApproval.tokenPrivateRecipient
-                                    ? "\nRequested amount · " + root.fungibleAmountDisplay(root.le16ToDecimal(root.activeApproval.effectPreview.instructionHex.slice(66)),root.approvalFungibleSymbol)
-                                      + "\nDefinition · " + root.activeApproval.tokenDefinition
+                                    ? "\nRequested amount · " + root.fungibleAmountDisplay(root.le16ToDecimal(root.activeApproval.effectPreview.instructionHex.slice(66)),root.approvalPresentationSymbol)
+                                      + "\nDefinition · " + root.shortAccount(root.base58FromAccountHex(root.activeApproval.tokenDefinition))
                                       + "\nRecipient · " + root.transactionAccountLabel(root.activeApproval.tokenPrivateRecipient, root.activeApproval.tokenRoute === "private_to_public_token_v1" ? "public" : "private")
-                                      + "\n" + root.transactionDisplayAddress(root.activeApproval.tokenPrivateRecipient)
                                       + "\nNot yet verified. Check Registry and fee."
-                                    : "\nProgram effects have not been simulated.") : ""
+                                    : root.walletTokenApproval && root.requestedTokenRaw(root.activeApproval)
+                                      ? "\nRequested amount · " + root.fungibleAmountDisplay(root.requestedTokenRaw(root.activeApproval),root.approvalPresentationSymbol)
+                                        + "\nRecipient · " + root.transactionAccountLabel(root.activeApproval.effectPreview.instructionHex.slice(2,66),"public")
+                                        + "\nNot yet verified. Check Registry and fee."
+                                      : "\nProgram effects have not been simulated.") : ""
                     }
 
                     Text {
                         objectName: "programTokenRawAmountDetails"
                         Layout.fillWidth: true
-                        visible: root.publicProgramApproval && providerApprovalDialogBox.programAdvancedOpen
-                            && root.approvalFungibleSymbol.length>0 && !!root.genericProgramFee && root.validFungibleRaw(root.genericProgramFee.tokenAmountRaw)
-                        text: visible ? "Exact token amount · " + root.genericProgramFee.tokenAmountRaw + " raw units" : ""
+                        readonly property string rawAmount: root.genericProgramFee && root.validFungibleRaw(root.genericProgramFee.tokenAmountRaw)
+                            ? root.genericProgramFee.tokenAmountRaw : root.requestedTokenRaw(root.activeApproval)
+                        visible: root.publicProgramApproval && providerApprovalDialogBox.programAdvancedOpen && rawAmount.length > 0
+                        text: visible ? "Exact token amount · " + rawAmount + " raw units" : ""
                         color: root.secondary
                         wrapMode: Text.WrapAnywhere
+                        font.pixelSize: 11
+                    }
+
+                    Text {
+                        objectName: "programExactIdentityDetails"
+                        Layout.fillWidth: true
+                        visible: root.publicProgramApproval && providerApprovalDialogBox.programAdvancedOpen
+                            && !!root.activeApproval && (root.walletTokenApproval || (root.genericProgramFee && root.genericProgramFee.effectScope === "public_token_pair_v1"))
+                        readonly property var record: root.activeApproval
+                        text: !visible ? "" :
+                            "Definition · " + root.transactionDisplayAddress(record.tokenDefinition || (root.genericProgramFee && root.genericProgramFee.tokenDefinition))
+                            + (root.walletTokenInitialization ? (root.tokenLinkApproval
+                                ? "\nHolding owner · " + root.transactionDisplayAddress(record.tokenPrivateRecipient) : "")
+                              : "\nRecipient · " + root.transactionDisplayAddress(record.destinationHolding ||
+                                  record.tokenPrivateRecipient || (root.genericProgramFee && (root.genericProgramFee.recipient ||
+                                  root.genericProgramFee.tokenActor)) || (record.effectPreview &&
+                                  String(record.effectPreview.instructionHex || "").slice(2,66))))
+                        wrapMode: Text.WrapAnywhere
+                        textFormat: Text.PlainText
+                        color: root.secondary
                         font.pixelSize: 11
                     }
 

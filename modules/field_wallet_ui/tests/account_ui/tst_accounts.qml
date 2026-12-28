@@ -2377,7 +2377,7 @@ Item {
             var popup=findChild(view,"privateInboxDialog")
             tryCompare(popup,"opened",true)
             popup.chooseEntry("57")
-            compare(view.receiptAmount(credit),"5 raw token units")
+            compare(view.receiptAmount(credit),"5 raw units (precision unavailable)")
             var review={ok:true,accountId:zerosId,position:"57",payerId:sevensId,bufferPercent:"10",
                 feeAtHead:"1000",reserveAtHead:"1000",maxFee:"1100",amountBaseUnits:"5",approvalDigest:"test",
                 creditKind:"token",tokenDefinition:def,tokenProgram:program,publicationCommitment:credit.publicationCommitment,
@@ -2399,7 +2399,7 @@ Item {
             tryVerify(function(){return confirm.visible && confirm.enabled})
             confirm.clicked();tryCompare(findChild(view,"pendingProgramActivity"),"visible",true)
             verify(!popup.modal && popup.opacity===0 && !view.accountControlsEnabled)
-            verify(findChild(view,"pendingProgramDetail").text.indexOf("Token claim · 5 raw token units")>=0)
+            verify(findChild(view,"pendingProgramDetail").text.indexOf("Token claim · 5 raw units (precision unavailable)")>=0)
             var tx="ef".repeat(32)
             fakeBackend.privateReceiptBusy=false;fakeBackend.privateReceiptReviewJson=""
             fakeBackend.privateReceiptOutcomeJson=JSON.stringify({accountId:zerosId,position:"57",state:"included",txHash:tx})
@@ -2634,6 +2634,27 @@ Item {
                 view.activityAllAccounts = false
                 fakeBackend.walletTransactionsJson = "[]"
             }
+        }
+
+        function test_activityAmountsAlignWithAndWithoutStatusAction() {
+            var pending = activityEntry(1, "included", "ab".repeat(32), true)
+            var applied = activityEntry(2, "applied", "cd".repeat(32), false)
+            fakeBackend.walletTransactionsJson = JSON.stringify([pending, applied])
+            var list = findChild(view, "activityList")
+            try {
+                tryCompare(list,"count",2)
+                tryVerify(function() {
+                    var first=list.itemAtIndex(0), second=list.itemAtIndex(1)
+                    if(!first || !second) return false
+                    var a=findChild(first,"activityHeadlineAmount"),b=findChild(second,"activityHeadlineAmount")
+                    var check=findChild(first,"activityCheckStatus")
+                    var status=findChild(first,"activityStatus")
+                    if(!a || !b || !check || !check.visible || !status) return false
+                    var ar=a.mapToItem(list,a.width,0),br=b.mapToItem(list,b.width,0)
+                    var cr=check.mapToItem(list,check.width,0),sr=status.mapToItem(list,0,0)
+                    return Math.abs(ar.x-br.x)<2 && Math.abs(cr.x-ar.x)<2 && cr.y>=ar.y+a.height-1 && Math.abs(cr.y-sr.y)<20
+                })
+            } finally { fakeBackend.walletTransactionsJson="[]" }
         }
 
         function test_activityCopiesExactHashAndOfficialExplorerLinkOnly() {
@@ -3872,7 +3893,7 @@ Item {
                 confirm.clicked()
                 fakeBackend.approvalBusy=true;fakeBackend.approvalSubmitting=true
                 tryCompare(findChild(view,"pendingProgramActivity"),"visible",true)
-                verify(findChild(view,"pendingProgramDetail").text.indexOf("5 raw token units")>=0)
+                verify(findChild(view,"pendingProgramDetail").text.indexOf("5 raw units (precision unavailable)")>=0)
                 fakeBackend.approvalBusy=false;fakeBackend.approvalSubmitting=false
                 r.registry.status="stale"
                 fakeBackend.approvalProgramVerificationJson=JSON.stringify(r)
@@ -4108,6 +4129,17 @@ Item {
                 compare(findChild(view,"providerApprovalHeader").title,"Review token transaction")
                 verify(!view.walletTokenInitialization)
                 verify(findChild(view,"programEffectSummary").text.indexOf("Initialize an empty")<0)
+                // Known deployment precision is readable even before any quote,
+                // without enabling execution or claiming live source verification.
+                verify(findChild(view,"programEffectSummary").text.indexOf("0.000000000000000005 TKNA")>=0)
+                verify(findChild(view,"programEffectSummary").text.indexOf(dest)<0)
+                verify(!findChild(view,"genericProgramConfirmButton").enabled)
+                compare(view.approvalFungibleSymbol,"")
+                compare(view.approvalPresentationSymbol,"TKNA")
+                var unknown=Object.assign({},request,{tokenDefinition:"aa".repeat(32)})
+                compare(view.requestedFungibleSymbol(unknown),"")
+                var wrongProgram=Object.assign({},request,{tokenProgramId:"aa".repeat(32)})
+                compare(view.requestedFungibleSymbol(wrongProgram),"")
                 var callsBefore=fakeBackend.reviewProgramFeeCalls
                 var privateCallsBefore=fakeBackend.privateTokenReviewCalls
                 // Standalone Check Registry is not an approval or a fee quote.
@@ -4314,7 +4346,7 @@ Item {
                 tryCompare(findChild(view,"pendingProgramActivity"),"visible",true)
                 verify(!view.accountControlsEnabled && !findChild(view,"providerApprovalDialog").visible)
                 var detail=findChild(view,"pendingProgramDetail").text
-                verify(detail.indexOf(initializing?"Initialize":"5 raw token units")>=0,detail)
+                verify(detail.indexOf(initializing?"Initialize":"5 raw units (precision unavailable)")>=0,detail)
                 if(foreign)verify(detail.indexOf("Another private wallet")>=0,detail)
             } finally {
                 fakeBackend.approvalSubmitting=false;fakeBackend.approvalBusy=false
@@ -7209,7 +7241,7 @@ Item {
             compare(view.fungibleInputToRaw("340282366920938463463.374607431768211455","TKNA"),max)
             compare(view.fungibleRawToInput(max,"TKNA"),"340282366920938463463.374607431768211455")
             compare(view.fungibleAmountDisplay("1000000000000000","TKNA"),"0.001 TKNA")
-            compare(view.fungibleAmountDisplay("1",""),"1 raw units")
+            compare(view.fungibleAmountDisplay("1",""),"1 raw units (precision unavailable)")
             for(var value of ["0","0.0","0.0000000000000000001","1.0000000000000000000","1e3","-1","1,000",
                 "340282366920938463463.374607431768211456","340282366920938463464",".","abc"])
                 compare(view.fungibleInputToRaw(value,"TKNA"),"")
