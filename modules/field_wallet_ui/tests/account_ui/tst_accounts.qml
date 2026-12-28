@@ -1701,6 +1701,29 @@ Item {
             }
         }
 
+        function test_dashboardPrivateEntryRetainsLandscapeDuringBoundedScan() {
+            var home=view.walletHomeVisible,kind=fakeBackend.accountKind
+            var oldActivity=fakeBackend.walletActivityLoaded,oldAssets=fakeBackend.trackedAssetsLoaded
+            var overlay=findChild(view,"dashboardEntryOverlay"),deadline=findChild(view,"dashboardLoadDeadline")
+            var label=findChild(view,"dashboardEntryLabel")
+            try {
+                view.walletHomeVisible=true;fakeBackend.accountKind="private"
+                fakeBackend.walletActivityLoaded=false;fakeBackend.trackedAssetsLoaded=false
+                fakeBackend.privateScanInFlight=true;fakeBackend.backgroundSyncInFlight=true
+                view.walletHomeVisible=false;tryCompare(overlay,"visible",true)
+                compare(label.text,"Synchronizing private account…")
+                deadline.triggered();verify(overlay.visible);verify(deadline.running)
+                fakeBackend.privateScanInFlight=false;fakeBackend.backgroundSyncInFlight=false
+                fakeBackend.walletActivityLoaded=true;fakeBackend.trackedAssetsLoaded=true
+                tryCompare(overlay,"visible",false,2000)
+            } finally {
+                fakeBackend.privateScanInFlight=false;fakeBackend.backgroundSyncInFlight=false
+                fakeBackend.accountKind=kind;fakeBackend.walletActivityLoaded=oldActivity;fakeBackend.trackedAssetsLoaded=oldAssets
+                view.walletHomeVisible=home;if(view.dashboardEntryHolding)view.revealDashboard()
+                tryCompare(overlay,"visible",false,2000)
+            }
+        }
+
         function test_dashboardAccountSwitchWaitsForScopedData() {
             var overlay=findChild(view,"dashboardEntryOverlay")
             var old=fakeBackend.accountId,kind=fakeBackend.accountKind

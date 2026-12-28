@@ -2790,6 +2790,8 @@ private slots:
         QCOMPARE(st.autoSyncs, 0);
 
         backend.selectAccount(privateId);
+        QCOMPARE(st.autoSyncs,1); // The account-entry check already completed.
+        st.autoSyncs=0; // Exercise the following manual/periodic path separately.
         QCOMPARE(backend.accountKind(), QString("private"));
 
         backend.syncPrivateBalance();
@@ -2815,6 +2817,70 @@ private slots:
 
     // Last synced comes only from Core's verified-sync record; a balance
     // read or status refresh never advances it; a failure keeps it.
+    void privateEntryUsesRealCursorBeforePublishingSelectedBalance() {
+        auto& st=account_test::state;
+        st.inventories[st.storage].append(account_test::account(privateId,"private"));
+        FieldWalletBackend backend;backend.refreshWallet();
+        QCOMPARE(st.autoSyncs,0); // Public entry stays fast and unchanged.
+        // A recent display timestamp alone cannot guarantee chain state.
+        st.privateSyncStatus=QJsonObject{{"state","synced"},{"lastSyncedMs",1700000000000.0}};
+        st.deferAutoSync=true;st.balanceAccount.clear();
+        st.autoSyncReply=account_test::encode({{"ok",true},{"syncComplete",true},
+            {"privateSync",QJsonObject{{"state","synced"},{"lastSyncedMs",1700000000100.0}}},
+            {"scanProgress",QJsonObject{{"startBlock",42},{"scannedBlock",42},{"targetBlock",42}}}});
+        backend.selectAccount(privateId);
+        QCOMPARE(st.autoSyncs,1);QVERIFY(backend.privateScanInFlight());QVERIFY(backend.backgroundSyncInFlight());
+        QCOMPARE(backend.accountId(),privateId);QVERIFY(st.balanceAccount.isEmpty());
+        QVERIFY(backend.balanceRaw().isEmpty());QVERIFY(!backend.trackedAssetsLoaded());
+        backend.selectAccount(publicId);QCOMPARE(backend.accountId(),privateId);
+        backend.prepareWalletSend(privateId,publicId,"1");QCOMPARE(st.sendPrepares,0);
+        st.pendingAutoSync();QVERIFY(!backend.privateScanInFlight());
+        QCOMPARE(st.balanceAccount,privateId);QVERIFY(!backend.balanceRaw().isEmpty());
+        QCOMPARE(st.autoSyncs,1); // Zero-scan fresh path does not recurse.
+        backend.selectAccount(publicId);QCOMPARE(st.autoSyncs,1);
+        // Now an advancing stale cursor. Do not publish balance while in progress.
+        st.balanceAccount.clear();st.autoSyncReply=account_test::encode({{"ok",true},{"syncComplete",false},{"code","sync_partial"},
+            {"scanProgress",QJsonObject{{"startBlock",42},{"scannedBlock",50},{"targetBlock",60}}}});
+        backend.selectAccount(privateId);QCOMPARE(st.autoSyncs,2);
+        st.pendingAutoSync();QVERIFY(backend.privateScanInFlight());QVERIFY(st.balanceAccount.isEmpty());
+        st.autoSyncReply=account_test::encode({{"ok",true},{"syncComplete",true},
+            {"privateSync",QJsonObject{{"state","synced"},{"lastSyncedMs",1700000000200.0}}},
+            {"scanProgress",QJsonObject{{"startBlock",50},{"scannedBlock",60},{"targetBlock",60}}}});
+        QTRY_COMPARE(st.autoSyncs,3);st.pendingAutoSync();QVERIFY(!backend.privateScanInFlight());
+        QCOMPARE(st.balanceAccount,privateId);QCOMPARE(st.autoSyncs,3);
+    }
+
+    void privateEntryOnRememberedWalletOpenAndFailureDoesNotPublishStaleBalance() {
+        auto& st=account_test::state;
+        st.inventories[st.storage].prepend(account_test::account(privateId,"private"));
+        st.deferAutoSync=true;
+        FieldWalletBackend backend;backend.refreshWallet();
+        QCOMPARE(backend.accountId(),privateId);QCOMPARE(st.autoSyncs,1);
+        QVERIFY(st.balanceAccount.isEmpty());QVERIFY(backend.privateScanInFlight());
+        st.pendingAutoSync();QVERIFY(!backend.privateScanInFlight());QCOMPARE(st.balanceAccount,privateId);
+        backend.selectAccount(publicId);st.balanceAccount.clear();
+        st.autoSyncReply=account_test::encode({{"ok",false},{"code","chain_sync_failed"}});
+        backend.selectAccount(privateId);QCOMPARE(st.autoSyncs,2);st.pendingAutoSync();
+        QVERIFY(!backend.privateScanInFlight());QVERIFY(!backend.backgroundSyncInFlight());
+        QVERIFY(backend.balanceRaw().isEmpty());QVERIFY(st.balanceAccount.isEmpty());
+        QVERIFY(backend.walletError().contains("Private synchronization could not finish"));
+        QVERIFY(backend.trackedAssetsError().contains("not synchronized"));
+    }
+
+    void privateEntryWaitsForForegroundAndBlocksPreparedSend() {
+        auto& st=account_test::state;
+        st.inventories[st.storage].append(account_test::account(privateId,"private"));
+        FieldWalletBackend backend;backend.refreshWallet();
+        backend.setForegroundActive(true);backend.selectAccount(privateId);
+        QCOMPARE(st.autoSyncs,0);QVERIFY(backend.balanceRaw().isEmpty());
+        backend.setForegroundActive(false);QCOMPARE(st.autoSyncs,1);
+        backend.selectAccount(publicId);
+        backend.prepareWalletSend(publicId,QString(64,'d'),"1");QVERIFY(backend.sendBusy());
+        backend.selectAccount(privateId);QCOMPARE(backend.accountId(),publicId);QCOMPARE(st.autoSyncs,1);
+        account_test::finishSendPrepare();account_test::finishSendStatus();
+        backend.selectAccount(privateId);QCOMPARE(backend.accountId(),publicId);QCOMPARE(st.autoSyncs,1);
+    }
+
     void privateSyncFreshnessComesFromVerifiedSyncsOnly() {
         auto& st = account_test::state;
         st.inventories[st.storage].append(account_test::account(privateId, "private"));
@@ -2827,23 +2893,24 @@ private slots:
         st.privateSyncStatus = QJsonObject{{"state", "synced"}, {"lastSyncedMs", 1000.0}};
         backend.refreshExecutionAvailability();
         QCOMPARE(backend.privateLastSyncedMs(), 1000.0);
-        // Selecting (reading the balance of) a private account changes nothing.
+        // Entry explicitly performs the verified wallet-wide sync before reading.
         backend.selectAccount(privateId);
-        QCOMPARE(backend.privateLastSyncedMs(), 1000.0);
+        QCOMPARE(st.autoSyncs,1);
+        QCOMPARE(backend.privateLastSyncedMs(),1700000000000.0);
 
         // A failed manual sync: failed state, last good time kept.
         st.autoSyncReply = account_test::encode({{"ok", false}, {"code", "chain_sync_failed"},
-            {"privateSync", QJsonObject{{"state", "failed"}, {"lastSyncedMs", 1000.0},
+            {"privateSync", QJsonObject{{"state", "failed"}, {"lastSyncedMs", 1700000000000.0},
                                          {"lastFailureCode", "chain_sync_failed"}}}});
         backend.syncPrivateBalance();
         QCOMPARE(backend.privateSyncState(), QString("failed"));
-        QCOMPARE(backend.privateLastSyncedMs(), 1000.0);
+        QCOMPARE(backend.privateLastSyncedMs(), 1700000000000.0);
         QCOMPARE(backend.privateSyncFailureCode(), QString("chain_sync_failed"));
         // Malformed state values are ignored, never shown as fresh.
         st.privateSyncStatus = QJsonObject{{"state", "fresh!"}, {"lastSyncedMs", 9e12}};
         backend.refreshExecutionAvailability();
         QCOMPARE(backend.privateSyncState(), QString("failed"));
-        QCOMPARE(backend.privateLastSyncedMs(), 1000.0);
+        QCOMPARE(backend.privateLastSyncedMs(), 1700000000000.0);
     }
 
     void manualPrivateScanPersistsProgressAndRejectsNonAdvancingReplies() {
@@ -2852,6 +2919,8 @@ private slots:
         FieldWalletBackend backend;
         backend.refreshWallet();
         backend.selectAccount(privateId);
+        QCOMPARE(st.autoSyncs,1); // The account-entry check already completed.
+        st.autoSyncs=0; // Exercise the following manual/periodic path separately.
         st.autoSyncReply = account_test::encode({{"ok", true}, {"syncComplete", false},
             {"code", "sync_partial"}, {"scanProgress", QJsonObject{{"startBlock", 100},
                 {"scannedBlock", 200}, {"targetBlock", 300}}}});
@@ -2861,7 +2930,7 @@ private slots:
         QVERIFY(backend.accountBusy());
         QVERIFY(backend.backgroundSyncInFlight());
         QVERIFY(backend.privateScanProgressJson().contains("200"));
-        QCOMPARE(backend.privateLastSyncedMs(), 0.0);
+        QCOMPARE(backend.privateLastSyncedMs(), 1700000000000.0);
         backend.syncPrivateBalance(); // no overlapping work
         QCOMPARE(st.autoSyncs, 1);
         st.autoSyncReply = account_test::encode({{"ok", true}, {"syncComplete", true},
@@ -2891,6 +2960,8 @@ private slots:
         FieldWalletBackend backend;
         backend.refreshWallet();
         backend.selectAccount(privateId);
+        QCOMPARE(st.autoSyncs,1); // The account-entry check already completed.
+        st.autoSyncs=0; // Exercise the following manual/periodic path separately.
 
         backend.runAutoSync();
         QCOMPARE(st.autoSyncs, 1);
@@ -2938,6 +3009,8 @@ private slots:
         FieldWalletBackend backend;
         backend.refreshWallet();
         backend.selectAccount(privateId);
+        QCOMPARE(st.autoSyncs,1); // The account-entry check already completed.
+        st.autoSyncs=0; // Exercise the following manual/periodic path separately.
         st.deferAutoSync = true;
         backend.runAutoSync();
         QCOMPARE(st.autoSyncs, 1);
@@ -2959,6 +3032,8 @@ private slots:
         backend.runAutoSync();
         QCOMPARE(st.autoSyncs, 0); // a public selection never auto-syncs
         backend.selectAccount(privateId);
+        QCOMPARE(st.autoSyncs,1); // The account-entry check already completed.
+        st.autoSyncs=0; // Exercise the following manual/periodic path separately.
         backend.setForegroundActive(true);
         backend.runAutoSync();
         QCOMPARE(st.autoSyncs, 0);
@@ -3016,6 +3091,8 @@ private slots:
         FieldWalletBackend backend;
         backend.refreshWallet();
         backend.selectAccount(privateId);
+        QCOMPARE(st.autoSyncs,1); // The account-entry check already completed.
+        st.autoSyncs=0; // Exercise the following manual/periodic path separately.
         st.autoSyncTransportFailure = true;
         backend.runAutoSync();
         QCOMPARE(st.autoSyncs, 1);
@@ -3077,6 +3154,8 @@ private slots:
         QCOMPARE(trackedView(backend).at(0).toObject().value("balanceRaw").toString(), QString("5"));
 
         backend.selectAccount(privateId);
+        QCOMPARE(st.autoSyncs,1); // The account-entry check already completed.
+        st.autoSyncs=0; // Exercise the following manual/periodic path separately.
         backend.refreshAssets();
         QCOMPARE(st.autoSyncs, 1);
         QCOMPARE(st.balanceAccount, privateId);

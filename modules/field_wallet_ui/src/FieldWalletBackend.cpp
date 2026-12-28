@@ -488,7 +488,7 @@ bool FieldWalletBackend::autoSyncAllowed() const
         m_executionStatusInFlight || m_autoSyncAwaitingStatus || walletPollBusy() || !accountsLoaded() || syncIncomplete() ||
         walletBusy() || walletSwitchBusy() || accountBusy() || zoneBindingBusy() ||
         sendBusy() || sendReviewBusy() || sendCancelBusy() || sendRecoveryBusy() ||
-        sendExecuteBusy() || approvalBusy() || privateReceiptBusy() || privateInboxBusy() ||
+        sendExecuteBusy() || approvalBusy() || approvalSubmitting() || approvalStatusUncertain() || privateReceiptBusy() || privateInboxBusy() ||
         m_sendPreparedForContext || !sendFeeReviewJson().isEmpty() || m_autoSyncInFlight)
         return false;
     // Only wallets with a private account need private state.
@@ -503,6 +503,11 @@ void FieldWalletBackend::runAutoSync()
 {
     if (walletState() != QStringLiteral("open"))
         return;
+    if(m_privateEntryPending&&!m_autoSyncAwaitingStatus){
+        maybeStartAccountDisplay();
+        if(m_privateEntryPending)scheduleAutoSync(60*1000);
+        return;
+    }
     if (m_autoSyncAwaitingStatus) {
         // Only a nonblocking status check is allowed after a lost sync
         // response, even if a foreground dialog is now waiting.
@@ -566,7 +571,10 @@ void FieldWalletBackend::runAutoSync()
                     if(accountKind()=="private"&&!m_foregroundActive){
                         QTimer::singleShot(0,this,[this,generation,expectedStorage]{
                             if(generation==m_autoSyncGeneration&&storagePath()==expectedStorage&&
-                               accountKind()=="private"&&!m_foregroundActive)refreshTrackedAssets();
+                               accountKind()=="private"&&!m_foregroundActive){
+                                refreshTrackedAssets();
+                                refreshWalletTransactions();
+                            }
                         });
                     }
                     scheduleAutoSync(5 * 60 * 1000);
@@ -616,6 +624,7 @@ QString FieldWalletBackend::ping()
 void FieldWalletBackend::clearAccountData()
 {
     m_accountDisplayPending=false;
+    m_privateEntryPending=false;
     m_dashboardReadinessPending=false;
     m_dashboardLoadTimer.invalidate();
     ++m_requestContextGeneration;
@@ -815,7 +824,7 @@ void FieldWalletBackend::refreshWallet()
     }
 
     applySyncState(status);
-    loadAccountsAndBalance();
+    loadAccountsAndBalance(QString(),true);
 }
 
 // A restored wallet whose chain sync is not proven: balances may be stale
@@ -1068,7 +1077,7 @@ void FieldWalletBackend::loadSavedWallets()
 }
 
 void FieldWalletBackend::loadAccountsAndBalance(
-    const QString& preferredAccountId)
+    const QString& preferredAccountId,bool privateEntry)
 {
     clearAccountData();
     m_dashboardLoadTimer.start();
@@ -1181,6 +1190,7 @@ void FieldWalletBackend::loadAccountsAndBalance(
         accountKind != this->accountKind())
         clearReceiveDetails();
 
+    m_privateEntryPending=privateEntry&&accountKind==QStringLiteral("private");
     setAccountId(accountId);
     setAccountKind(accountKind);
 
@@ -1192,6 +1202,17 @@ void FieldWalletBackend::loadAccountsAndBalance(
 
     loadSavedWallets();
 
+    if(m_privateEntryPending){
+        m_accountDisplayPending=true;
+        maybeStartAccountDisplay();
+        return;
+    }
+    loadSelectedBalance();
+}
+
+void FieldWalletBackend::loadSelectedBalance()
+{
+    const QString accountId=this->accountId();
     const QString balanceRaw =
         m_logos
             ->field_wallet
@@ -1241,6 +1262,16 @@ void FieldWalletBackend::maybeStartAccountDisplay()
     if(!m_accountDisplayPending||walletBusy()||accountBusy()||walletSwitchBusy()||
         m_autoSyncInFlight||m_autoSyncAwaitingStatus||walletState()!="open"||
         !accountsLoaded()||accountId().isEmpty())return;
+    if(m_privateEntryPending){
+        // Wait for actual foreground transitions and status reads to finish.
+        // A single wallet-wide bounded sync checks the real tip and cursor;
+        // a current wallet scans zero blocks. Wall-clock freshness isn't a
+        // statement about current chain state. Never overlap a reviewed send.
+        if(!autoSyncAllowed())return;
+        m_privateEntryPending=false;
+        beginPrivateScan(true);
+        return;
+    }
     m_accountDisplayPending=false;
     m_dashboardReadinessPending=true;
     refreshTrackedAssets();
@@ -1608,7 +1639,7 @@ void FieldWalletBackend::restoreNamedWallet(
 
                 loadSavedWallets();
                 clearAccountData();
-                loadAccountsAndBalance();
+                loadAccountsAndBalance(QString(),true);
                 rememberOpenedWallet();
 
                 setWalletBusy(false);
@@ -1747,7 +1778,7 @@ QString FieldWalletBackend::openWalletWithOutcome(
             .toString());
 
     loadSavedWallets();
-    loadAccountsAndBalance();
+    loadAccountsAndBalance(QString(),true);
     rememberOpenedWallet();
     return QString();
 }
@@ -1840,7 +1871,7 @@ void FieldWalletBackend::switchWallet(
                 // Keep the loader visible through all wallet-specific
                 // data refreshes so the old wallet never flashes through.
                 loadSavedWallets();
-                loadAccountsAndBalance();
+                loadAccountsAndBalance(QString(),true);
                 rememberOpenedWallet();
 
                 setWalletSwitchBusy(false);
@@ -1913,8 +1944,16 @@ void FieldWalletBackend::confirmWalletBackup(QString storagePath)
 
 void FieldWalletBackend::selectAccount(QString selectedAccountId)
 {
-    if (m_autoSyncInFlight || m_autoSyncAwaitingStatus)
+    if (m_autoSyncInFlight || m_autoSyncAwaitingStatus || sendExecuteBusy() ||
+        approvalSubmitting() || approvalStatusUncertain() || privateReceiptBusy() || walletPollBusy())
         return;
+    // Private entry adds a wallet-wide synchronization. Do not invalidate an
+    // active prepared/reviewed operation merely to start that new scan.
+    const auto inventory=QJsonDocument::fromJson(accountsJson().toUtf8()).array();
+    const bool privateSelection=std::any_of(inventory.begin(),inventory.end(),[&](const QJsonValue& v){
+        const auto a=v.toObject();return a.value("accountId")==selectedAccountId&&a.value("accountKind")==QStringLiteral("private");});
+    if(privateSelection&&(sendReviewBusy()||sendBusy()||approvalBusy()||m_sendPreparedForContext||!sendFeeReviewJson().isEmpty()))return;
+    // Keep the pre-existing public selection invalidation/fail-closed behavior.
     invalidateSendPreparation();
     if (accountBusy() || walletBusy() || walletSwitchBusy() ||
         walletState() != QStringLiteral("open") || !accountsLoaded()) {
@@ -1937,7 +1976,7 @@ void FieldWalletBackend::selectAccount(QString selectedAccountId)
 
     setAccountBusy(true);
     setWalletError(QString());
-    loadAccountsAndBalance(selectedAccountId);
+    loadAccountsAndBalance(selectedAccountId,true);
     setAccountBusy(false);
 }
 
@@ -2727,6 +2766,12 @@ void FieldWalletBackend::syncPrivateBalance()
         return;
 
     invalidateSendPreparation();
+    m_privateEntryPending=false;
+    beginPrivateScan(false);
+}
+
+void FieldWalletBackend::beginPrivateScan(bool entry)
+{
     setWalletError(QString());
     if (m_autoSyncTimer) m_autoSyncTimer->stop();
     setPrivateScanProgressJson(QString());
@@ -2735,16 +2780,16 @@ void FieldWalletBackend::syncPrivateBalance()
     setBackgroundSyncInFlight(true);
     setAccountBusy(true);
     setPrivateSyncState(QStringLiteral("syncing"));
-    continuePrivateScan(m_autoSyncGeneration, accountId(), storagePath(), -1);
+    continuePrivateScan(m_autoSyncGeneration, accountId(), storagePath(), -1,entry);
 }
 
 void FieldWalletBackend::continuePrivateScan(quint64 generation, QString account,
-                                             QString storage, qint64 previous)
+                                             QString storage, qint64 previous,bool entry,unsigned batches)
 {
     // The UI yields after each persisted bounded scan. Closing Basecamp can
     // interrupt only the unfinished batch, never erase the last saved cursor.
     m_logos->field_wallet.wallet_auto_syncAsyncResult(storage,
-        [this, generation, account, storage, previous](logos::AsyncResult<QString> outcome) {
+        [this, generation, account, storage, previous,entry,batches](logos::AsyncResult<QString> outcome) {
             const bool matches = generation == m_autoSyncGeneration &&
                 storagePath() == storage && accountId() == account &&
                 walletState() == QStringLiteral("open");
@@ -2754,13 +2799,14 @@ void FieldWalletBackend::continuePrivateScan(quint64 generation, QString account
             const bool complete = ok && result.value(QStringLiteral("syncComplete")) == QJsonValue(true);
             const bool partial = ok && result.value(QStringLiteral("syncComplete")) == QJsonValue(false)
                 && result.value(QStringLiteral("code")) == QJsonValue(QStringLiteral("sync_partial"));
-            if (matches && partial && applyPrivateScanProgress(result, previous)) {
+            const bool verifiedPartial=matches&&partial&&applyPrivateScanProgress(result,previous);
+            if (verifiedPartial && (!entry||batches<2)) {
                 const qint64 reached = result.value(QStringLiteral("scanProgress")).toObject()
                     .value(QStringLiteral("scannedBlock")).toInteger(-1);
-                QTimer::singleShot(0, this, [this,generation,account,storage,reached] {
+                QTimer::singleShot(0, this, [this,generation,account,storage,reached,entry,batches] {
                     if (privateScanInFlight() && generation == m_autoSyncGeneration &&
                         storagePath() == storage && accountId() == account)
-                        continuePrivateScan(generation, account, storage, reached);
+                        continuePrivateScan(generation, account, storage, reached,entry,batches+1);
                 });
                 return;
             }
@@ -2777,19 +2823,33 @@ void FieldWalletBackend::continuePrivateScan(quint64 generation, QString account
                 if (complete && applyPrivateScanProgress(result, previous) &&
                     result.contains(QStringLiteral("privateSync"))) {
                     applyPrivateSync(result.value(QStringLiteral("privateSync")));
-                    loadAccountsAndBalance(account);
+                    if(entry){
+                        m_accountDisplayPending=false;
+                        loadSelectedBalance();
+                    } else loadAccountsAndBalance(account);
                 } else {
                     if (parsed && result.contains(QStringLiteral("privateSync")))
                         applyPrivateSync(result.value(QStringLiteral("privateSync")));
-                    setPrivateSyncState(QStringLiteral("failed"));
+                    setPrivateSyncState(verifiedPartial?QStringLiteral("stale"):QStringLiteral("failed"));
                     setWalletError(QStringLiteral(
                         "Private synchronization could not finish. Your last saved scan is retained; sync to continue. ") +
                         resultCode(result, QStringLiteral("sync_unverified")));
+                    if(entry){
+                        // No stale private balance is published. Release the
+                        // loading state with unavailable assets and preserved
+                        // saved scan; a manual Sync can resume from it.
+                        setBalanceRaw(QString());
+                        m_accountDisplayPending=false;
+                        m_dashboardReadinessPending=false;
+                        setTrackedAssetsError(QStringLiteral("Private holdings not synchronized. Sync to continue."));
+                        setTrackedAssetsLoaded(true);
+                    }
                 }
             }
             setAccountBusy(false);
             setPrivateScanInFlight(false);
             setPrivateScanProgressJson(QString());
+            if(entry&&matches&&!m_autoSyncAwaitingStatus)refreshWalletTransactions();
             QTimer::singleShot(0, this, [this] { refreshExecutionAvailability(); });
             scheduleAutoSync(m_autoSyncAwaitingStatus ? 60000 : 5 * 60 * 1000);
         }, Timeout(150 * 1000));
@@ -3953,8 +4013,10 @@ void FieldWalletBackend::setForegroundActive(bool active)
     m_foregroundActive = active;
     if (active && m_autoSyncTimer && !m_autoSyncAwaitingStatus)
         m_autoSyncTimer->stop();
-    else if (!active && !m_autoSyncInFlight)
+    else if (!active && !m_autoSyncInFlight){
         scheduleAutoSync(20 * 1000);
+        maybeStartAccountDisplay();
+    }
 }
 
 void FieldWalletBackend::refreshExecutionAvailability()
@@ -3975,6 +4037,7 @@ void FieldWalletBackend::refreshExecutionAvailability()
                 return;
             }
             applyExecutionAvailability(outcome.ok() ? outcome.value : QString());
+            maybeStartAccountDisplay();
         }, Timeout(30000));
 }
 
@@ -5062,7 +5125,7 @@ void FieldWalletBackend::refreshWalletTransactions()
 
 void FieldWalletBackend::refreshWalletTransactionsAndPoll(qulonglong autoPollId)
 {
-    if (m_autoSyncInFlight || m_autoSyncAwaitingStatus)
+    if (m_privateEntryPending || m_autoSyncInFlight || m_autoSyncAwaitingStatus)
         return;
     const auto series=++m_historyRefreshGeneration;
     setWalletActivityLoaded(false);
@@ -6202,7 +6265,7 @@ void FieldWalletBackend::removeTrackedAsset(
 
 void FieldWalletBackend::refreshTrackedAssets()
 {
-    if (m_autoSyncInFlight || m_autoSyncAwaitingStatus)
+    if (m_privateEntryPending || m_autoSyncInFlight || m_autoSyncAwaitingStatus)
         return;
     const quint64 generation = ++m_assetRefreshGeneration;
     setTrackedAssetsLoaded(false);

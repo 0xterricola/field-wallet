@@ -1499,7 +1499,15 @@ Rectangle {
         id: dashboardLoadDeadline
         objectName: "dashboardLoadDeadline"
         interval: 8000
-        onTriggered: root.revealDashboard()
+        onTriggered: {
+            // The ordinary network-read deadline remains bounded, but do
+            // not reveal a private dashboard before its active, bounded scan
+            // has produced a terminal result. A lost response releases the
+            // scan flag and uses the existing recovery status instead.
+            if (root.privateScanInFlight || (root.liveAccountKind === "private" && root.statusCheckPending))
+                restart()
+            else root.revealDashboard()
+        }
     }
     SequentialAnimation {
         id: dashboardEntryFade
@@ -3636,13 +3644,16 @@ Rectangle {
         cache: true
         smooth: true
         mipmap: true
-        opacity: 0.18
+        // Lift only the landscape beneath the wallet; preserve card colors
+        // and the opaque visual privacy screen above it.
+        opacity: root.showKeycardDetails ? 0.18 : 0.24
     }
 
     Rectangle {
         visible: root.walletState === "open" || root.showKeycardDetails
         anchors.fill: parent
         color: fieldTheme.scrim
+        opacity: root.showKeycardDetails ? 1.0 : 0.88
     }
 
 
@@ -5938,7 +5949,7 @@ Rectangle {
             smooth: true
             mipmap: true
         }
-        Rectangle { anchors.fill: parent; color: fieldTheme.scrim; opacity: 0.30 }
+        Rectangle { anchors.fill: parent; color: fieldTheme.scrim; opacity: 0.26 }
         Column {
             anchors.horizontalCenter: parent.horizontalCenter
             anchors.bottom: parent.bottom
@@ -5947,7 +5958,8 @@ Rectangle {
             FieldBusyIndicator { anchors.horizontalCenter: parent.horizontalCenter; width: 30; height: 30; running: root.dashboardEntryHolding }
             Text {
                 anchors.horizontalCenter: parent.horizontalCenter
-                text: root.dashboardTargetAccount.length ? "Loading account…" : "Loading wallet…"
+                objectName: "dashboardEntryLabel"
+                text: root.privateScanInFlight ? "Synchronizing private account…" : root.dashboardTargetAccount.length ? "Loading account…" : "Loading wallet…"
                 color: root.primary
                 font.pixelSize: 13
             }

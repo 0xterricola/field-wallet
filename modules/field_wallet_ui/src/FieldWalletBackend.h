@@ -197,7 +197,9 @@ private:
     void scheduleAutoSync(int delay_ms);
     void applyPrivateSync(const QJsonValue& value);
     bool applyPrivateScanProgress(const QJsonObject& result, qint64 previous = -1);
-    void continuePrivateScan(quint64 generation, QString account, QString storage, qint64 previous);
+    void continuePrivateScan(quint64 generation, QString account, QString storage, qint64 previous, bool entry = false, unsigned batches = 0);
+    void beginPrivateScan(bool entry);
+    void loadSelectedBalance();
     bool autoSyncAllowed() const;
     QTimer* m_autoSyncTimer = nullptr;
     quint64 m_autoSyncGeneration = 0;
@@ -228,7 +230,7 @@ private:
                           QString target, QString instance,
                           QString accountId, QString accountKind);
     void clearAccountData();
-    void loadAccountsAndBalance(const QString& preferredAccountId = QString());
+    void loadAccountsAndBalance(const QString& preferredAccountId = QString(), bool privateEntry = false);
     void createAccount(bool isPrivate);
     void loadSavedWallets();
     void loadWalletPreference();
@@ -285,6 +287,7 @@ private:
     void publishReceivePrivateKeys(const QString& accountId, const QString& state,
                                    const QString& shareText, const QString& code);
     bool m_accountDisplayPending=false;
+    bool m_privateEntryPending=false;
     bool m_dashboardReadinessPending=false;
     QElapsedTimer m_dashboardLoadTimer;
     void maybeStartAccountDisplay();
