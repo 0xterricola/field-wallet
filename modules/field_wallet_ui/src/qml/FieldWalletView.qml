@@ -3211,13 +3211,17 @@ Rectangle {
     // The earlier background-sync signal can fire before that; recheck on
     // the actual availability edge so the pending dot never needs a click.
     onPrivateInboxAvailableChanged: if (privateInboxAvailable) Qt.callLater(refreshPrivateInbox)
+    readonly property bool privateInboxSyncStale: backend && ["failed","stale","never","syncing"].indexOf(backend.privateSyncState) >= 0
     readonly property bool privateInboxPending: !privacyMode && foreignPrivateTransferReleased && liveAccountKind === "private"
+        && !privateInboxSyncStale
+        && !(backend && (backend.privateInboxBusy || backend.privateInboxRefreshPending === true))
         && privateInboxMessages.some(function(entry) {
         return entry.status === "pending" || entry.status === "submitted" || entry.status === "indeterminate"
     })
     function refreshPrivateInbox() {
         if (privateInboxAvailable && backend && backend.refreshPrivateInbox && !backend.privateReceiptBusy
-                && !backend.privateInboxBusy && (!foregroundActive || privateInboxDialog.visible))
+                && !backend.privateInboxBusy && (!foregroundActive || privateInboxDialog.visible)
+                && (!privateInboxSyncStale || privateInboxDialog.visible))
             backend.refreshPrivateInbox(liveAccountId)
     }
     onForeignPrivateTransferReleasedChanged: {
@@ -3743,6 +3747,7 @@ Rectangle {
 
     Image {
         id: openWalletHero
+        objectName: "dashboardLandscape"
         visible: root.walletState === "open" || root.showKeycardDetails
         anchors.fill: parent
         source: Qt.resolvedUrl(
@@ -3754,14 +3759,15 @@ Rectangle {
         mipmap: true
         // Lift only the landscape beneath the wallet; preserve card colors
         // and the opaque visual privacy screen above it.
-        opacity: root.showKeycardDetails ? 0.18 : 0.24
+        opacity: root.showKeycardDetails ? 0.18 : 0.34
     }
 
     Rectangle {
         visible: root.walletState === "open" || root.showKeycardDetails
         anchors.fill: parent
+        objectName: "dashboardLandscapeScrim"
         color: fieldTheme.scrim
-        opacity: root.showKeycardDetails ? 1.0 : 0.88
+        opacity: root.showKeycardDetails ? 1.0 : 0.76
     }
 
 
@@ -6144,7 +6150,7 @@ Rectangle {
             smooth: true
             mipmap: true
         }
-        Rectangle { anchors.fill: parent; color: fieldTheme.scrim; opacity: 0.26 }
+        Rectangle { objectName: "dashboardEntryLandscapeScrim"; anchors.fill: parent; color: fieldTheme.scrim; opacity: 0.23 }
         Column {
             anchors.horizontalCenter: parent.horizontalCenter
             anchors.bottom: parent.bottom
@@ -13593,12 +13599,14 @@ Rectangle {
         focus: !dashboardDetached
         opacity: dashboardDetached ? 0 : 1
         enabled: !dashboardDetached
-        width: Math.min(530, root.width - 40)
-        height: Math.min(inboxHeader.implicitHeight + inboxContent.implicitHeight
+        width: Math.min(checkingList ? 300 : 530, root.width - 40)
+        height: checkingList ? Math.min(158, Math.max(100, root.height - 40)) : Math.min(inboxHeader.implicitHeight + inboxContent.implicitHeight
                             + inboxFooter.implicitHeight + 26 + topPadding + bottomPadding,
                          Math.max(100, root.height - 40))
         padding: 24
-        closePolicy: busy || dashboardDetached ? Popup.NoAutoClose : Popup.CloseOnEscape
+        closePolicy: busy || checkingList || dashboardDetached ? Popup.NoAutoClose : Popup.CloseOnEscape
+        readonly property bool checkingList: selectedPosition.length === 0 && !!root.backend
+            && (root.backend.privateInboxBusy || root.backend.privateInboxRefreshPending === true)
         property string expectedAccount: ""
         property string expectedStorage: ""
         property string selectedPosition: ""
@@ -13672,7 +13680,8 @@ Rectangle {
                 else if (!claimAppliedExact) submitting=false
             })
         }
-        onOpened: {
+        // Start the scoped read before the opening transition paints an old list.
+        onAboutToShow: {
             selectedPosition = ""
             payerId = ""
             bufferPercent = "10"
@@ -13690,7 +13699,7 @@ Rectangle {
             if (root.backend && root.backend.clearPrivateReceiptReview) root.backend.clearPrivateReceiptReview()
         }
         function chooseEntry(position) {
-            if (busy || !matching) return
+            if (busy || checkingList || !matching) return
             root.backend.clearPrivateReceiptReview()
             selectedPosition = position
             payerId = publicPayers.length === 1 ? publicPayers[0].accountId.toLowerCase() : ""
@@ -13715,7 +13724,30 @@ Rectangle {
         }
         contentItem: Item {
           ColumnLayout {
+            objectName: "privateInboxCheckingView"
+            anchors.centerIn: parent
+            width: parent.width
+            visible: privateInboxDialog.checkingList
+            spacing: 12
+            FieldBusyIndicator {
+                objectName: "privateInboxCheckingSpinner"
+                Layout.alignment: Qt.AlignHCenter
+                running: privateInboxDialog.checkingList
+            }
+            Text {
+                Layout.fillWidth: true
+                horizontalAlignment: Text.AlignHCenter
+                wrapMode: Text.WordWrap
+                text: "Checking private payments…"
+                color: root.primary
+                font.pixelSize: 14
+            }
+          }
+          ColumnLayout {
+            objectName: "privateInboxReadyView"
             anchors.fill: parent
+            visible: !privateInboxDialog.checkingList
+            enabled: visible
             spacing: 13
             RowLayout {
                 id: inboxHeader
@@ -13756,6 +13788,7 @@ Rectangle {
                 visible: !privateInboxDialog.selectedPosition.length
                 text: root.backend && root.backend.privateInboxBusy ? "Checking private payments…"
                     : root.privateInboxSnapshot && (root.privateInboxSnapshot.ok === false || root.privateInboxSnapshot.listingAvailable === false) ? "Inbox could not be checked. Existing receipt records remain available."
+                    : root.privateInboxSyncStale ? "Inbox may be out of date. Sync this private account to check for new payments."
                     : !root.privateInboxSnapshot ? "Check for private payments."
                     : root.privateInboxActionable.length ? "Pending private credits" : "No pending private payments."
                 color: root.primary

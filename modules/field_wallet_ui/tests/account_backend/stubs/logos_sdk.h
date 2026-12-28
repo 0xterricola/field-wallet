@@ -198,6 +198,7 @@ struct State {
     QString receiptClaimReply;
     QString receiptCheckReply;
     int inboxReads=0, receiptReviews=0, receiptClaims=0, receiptChecks=0, receiptCancels=0;
+    QStringList inboxAccounts;
     std::function<void()> deferredInbox;
     std::function<void()> deferredReceiptReview;
     QMap<QString, QString> privateKeyReplies;
@@ -361,9 +362,9 @@ struct TestFieldWallet {
     }
 
     template<class Callback>
-    void wallet_list_private_inboxAsyncResult(const QString&, Callback cb, Timeout)
+    void wallet_list_private_inboxAsyncResult(const QString& account, Callback cb, Timeout)
     {
-        auto& s=account_test::state; ++s.inboxReads;
+        auto& s=account_test::state; ++s.inboxReads; s.inboxAccounts << account;
         const auto reply=s.inboxReply;
         s.deferredInbox=[cb,reply]{ cb(logos::AsyncResult<QString>{reply,{}}); };
     }

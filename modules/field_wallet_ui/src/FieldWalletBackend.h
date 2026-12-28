@@ -273,6 +273,13 @@ private:
     quint64 m_receiveKeyGeneration = 0;
     quint64 m_receivePrivateKeysGeneration = 0;
     quint64 m_privateInboxGeneration = 0;
+    quint64 m_privateInboxSyncRefreshEpoch = 0;
+    // A successful wallet-wide sync owes exactly one selected-account Inbox read.
+    bool m_privateInboxExplicitRefresh = false;
+    void queuePrivateInboxAfterSync();
+    void continuePrivateInboxAfterSync(quint64 epoch, QString account, QString storage,
+                                       QString zone, unsigned waits = 0);
+    void invalidatePrivateInboxSyncRefresh();
     quint64 m_privateReceiptGeneration = 0;
     bool privateInboxContext(const QString& account) const;
     void invalidatePrivateInbox();

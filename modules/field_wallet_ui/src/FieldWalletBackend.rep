@@ -139,6 +139,7 @@ class FieldWalletBackend
     // when the account, wallet, zone or dialog changes. No message bytes.
     PROP(QString privateInboxJson READONLY)
     PROP(bool privateInboxBusy READONLY)
+    PROP(bool privateInboxRefreshPending READONLY)
     PROP(QString privateReceiptReviewJson READONLY)
     PROP(QString privateReceiptOutcomeJson READONLY)
     PROP(bool privateReceiptBusy READONLY)

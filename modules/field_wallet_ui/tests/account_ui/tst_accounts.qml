@@ -226,6 +226,7 @@ Item {
         property bool executionStatusPending: false
         property string privateInboxJson: ""
         property bool privateInboxBusy: false
+        property bool privateInboxRefreshPending: false
         property string privateReceiptReviewJson: ""
         property string privateReceiptOutcomeJson: ""
         property bool privateReceiptBusy: false
@@ -519,6 +520,7 @@ Item {
             fakeBackend.receivePrivateKeysJson = ""
             fakeBackend.privateInboxJson = ""
             fakeBackend.privateInboxBusy = false
+            fakeBackend.privateInboxRefreshPending = false
             fakeBackend.privateReceiptReviewJson = ""
             fakeBackend.privateReceiptOutcomeJson = ""
             fakeBackend.privateReceiptBusy = false
@@ -1869,6 +1871,11 @@ Item {
             compare(summary.opacity, 1)
             compare(assets.opacity, 1)
             compare(activity.opacity, 1)
+            // Lift only the landscape layer; its original art, card colors
+            // and the independent opaque Privacy Mode screen are untouched.
+            compare(findChild(view,"dashboardLandscape").opacity,0.34)
+            compare(findChild(view,"dashboardLandscapeScrim").opacity,0.76)
+            compare(findChild(view,"dashboardEntryLandscapeScrim").opacity,0.23)
         }
 
         function test_walletPanelsUseAvailableHeight() {
@@ -2357,6 +2364,55 @@ Item {
             verify(!view.privateInboxPending)
             popup.close()
             fakeBackend.releaseRoutesJson = savedRoutes
+        }
+
+        function test_privateInboxOpeningAndRefreshHideStaleRowsBehindCompactSpinner() {
+            var savedRoutes=fakeBackend.releaseRoutesJson,routes=JSON.parse(savedRoutes)
+            routes.foreignPrivateTransfer=true;fakeBackend.releaseRoutesJson=JSON.stringify(routes)
+            fakeBackend.accountKind="private";fakeBackend.accountId=zerosId
+            fakeBackend.accountsJson=JSON.stringify([{accountId:zerosId,accountKind:"private"}])
+            fakeBackend.privateInboxJson=JSON.stringify({ok:true,accountId:zerosId,messages:[
+                {receivingAccount:zerosId,position:"10",status:"pending",amountBaseUnits:"1000"}]})
+            var inbox=findChild(view,"privateInboxButton"),popup=findChild(view,"privateInboxDialog")
+            try {
+                tryVerify(function(){return view.privateInboxPending})
+                // A stale local list must never light the current pending badge.
+                fakeBackend.privateSyncState="failed"
+                verify(!view.privateInboxPending)
+                var staleReads=fakeBackend.inboxReads.length
+                view.refreshPrivateInbox()
+                compare(fakeBackend.inboxReads.length,staleReads)
+                fakeBackend.privateSyncState="synced"
+                fakeBackend.privateInboxRefreshPending=true
+                mouseClick(inbox);tryCompare(popup,"opened",true)
+                verify(findChild(popup,"privateInboxCheckingView").visible)
+                verify(findChild(popup,"privateInboxCheckingSpinner").running)
+                verify(!findChild(popup,"privateInboxReadyView").visible)
+                verify(!findChild(popup,"privateInboxFooter").visible)
+                verify(popup.width<=300)
+                fakeBackend.privateInboxBusy=true;fakeBackend.privateInboxRefreshPending=false
+                verify(!findChild(popup,"privateInboxList").visible)
+                fakeBackend.privateInboxJson=JSON.stringify({ok:true,accountId:zerosId,messages:[]})
+                fakeBackend.privateInboxBusy=false
+                tryVerify(function(){return findChild(popup,"privateInboxReadyView").visible})
+                verify(!view.privateInboxPending)
+                verify(findChild(popup,"privateInboxMessage").text.indexOf("No pending")>=0)
+                // Explicit Refresh uses the same state, no click/claim possible during discovery.
+                var before=fakeBackend.inboxReads.length
+                findChild(popup,"privateInboxRefresh").clicked()
+                compare(fakeBackend.inboxReads.length,before+1)
+                fakeBackend.privateInboxBusy=true
+                verify(findChild(popup,"privateInboxCheckingView").visible)
+                verify(!findChild(popup,"privateInboxFooter").visible)
+                fakeBackend.privateInboxJson=JSON.stringify({ok:false,accountId:zerosId})
+                fakeBackend.privateInboxBusy=false
+                tryVerify(function(){return findChild(popup,"privateInboxReadyView").visible})
+                verify(findChild(popup,"privateInboxMessage").text.indexOf("could not be checked")>=0)
+                verify(!view.privateInboxPending)
+            } finally {
+                fakeBackend.privateInboxBusy=false;fakeBackend.privateInboxRefreshPending=false
+                popup.close();fakeBackend.releaseRoutesJson=savedRoutes
+            }
         }
 
         function test_privateTokenInboxRequiresExactTokenReview() {

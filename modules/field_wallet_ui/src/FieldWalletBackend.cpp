@@ -389,14 +389,15 @@ FieldWalletBackend::FieldWalletBackend(
     setExplorerTransactionPrefix(QString());
     setPrivateInboxJson(QString());
     setPrivateInboxBusy(false);
+    setPrivateInboxRefreshPending(false);
     setPrivateReceiptReviewJson(QString());
     setPrivateReceiptOutcomeJson(QString());
     setPrivateReceiptBusy(false);
-    connect(this, &FieldWalletBackend::accountIdChanged, this, [this] { invalidatePrivateInbox(); });
-    connect(this, &FieldWalletBackend::accountKindChanged, this, [this] { invalidatePrivateInbox(); });
-    connect(this, &FieldWalletBackend::storagePathChanged, this, [this] { invalidatePrivateInbox(); });
-    connect(this, &FieldWalletBackend::walletStateChanged, this, [this] { invalidatePrivateInbox(); });
-    connect(this, &FieldWalletBackend::zoneBindingJsonChanged, this, [this] { invalidatePrivateInbox(); });
+    connect(this, &FieldWalletBackend::accountIdChanged, this, [this] { invalidatePrivateInboxSyncRefresh(); invalidatePrivateInbox(); });
+    connect(this, &FieldWalletBackend::accountKindChanged, this, [this] { invalidatePrivateInboxSyncRefresh(); invalidatePrivateInbox(); });
+    connect(this, &FieldWalletBackend::storagePathChanged, this, [this] { invalidatePrivateInboxSyncRefresh(); invalidatePrivateInbox(); });
+    connect(this, &FieldWalletBackend::walletStateChanged, this, [this] { invalidatePrivateInboxSyncRefresh(); invalidatePrivateInbox(); });
+    connect(this, &FieldWalletBackend::zoneBindingJsonChanged, this, [this] { invalidatePrivateInboxSyncRefresh(); invalidatePrivateInbox(); });
     connect(this, &FieldWalletBackend::releaseRoutesJsonChanged, this, [this] { invalidatePrivateInbox(); });
     m_autoSyncTimer = new QTimer(this);
     m_autoSyncTimer->setSingleShot(true);
@@ -414,7 +415,8 @@ FieldWalletBackend::FieldWalletBackend(
     });
     for(auto signal : {&FieldWalletBackend::accountBusyChanged,
                        &FieldWalletBackend::walletBusyChanged,
-                       &FieldWalletBackend::walletSwitchBusyChanged})
+                       &FieldWalletBackend::walletSwitchBusyChanged,
+                       &FieldWalletBackend::privateInboxBusyChanged})
         connect(this,signal,this,[this]{maybeStartAccountDisplay();});
     connect(this,&FieldWalletBackend::trackedAssetsLoadedChanged,this,
             [this]{
@@ -530,6 +532,8 @@ void FieldWalletBackend::runAutoSync()
     const quint64 generation = m_autoSyncGeneration;
     const QString expectedStorage = storagePath();
     m_autoSyncInFlight = true;
+    invalidatePrivateInboxSyncRefresh();
+    setPrivateInboxJson(QString());
     setBackgroundSyncInFlight(true);
     const QString stateBefore = privateSyncState();
     setPrivateSyncState(QStringLiteral("syncing"));
@@ -558,7 +562,7 @@ void FieldWalletBackend::runAutoSync()
             const QString code = result.value(QStringLiteral("code")).toString();
             if (parsed && result.value(QStringLiteral("ok")).toBool(false)) {
                 m_autoSyncFailures = 0;
-                applyPrivateScanProgress(result);
+                const bool verifiedProgress = applyPrivateScanProgress(result);
                 if (result.value(QStringLiteral("syncComplete")).toBool(false)) {
                     applyPrivateSync(result.value(QStringLiteral("privateSync")));
                     // Show the synchronized balance of the selected private
@@ -584,6 +588,8 @@ void FieldWalletBackend::runAutoSync()
                             }
                         });
                     }
+                    if (verifiedProgress && result.contains(QStringLiteral("privateSync")))
+                        queuePrivateInboxAfterSync();
                     scheduleAutoSync(5 * 60 * 1000);
                 } else {
                     // Verified progress short of the tip: continue soon.
@@ -2838,6 +2844,8 @@ void FieldWalletBackend::beginPrivateScan(bool entry)
     if (m_autoSyncTimer) m_autoSyncTimer->stop();
     setPrivateScanProgressJson(QString());
     setPrivateScanInFlight(true);
+    invalidatePrivateInboxSyncRefresh();
+    setPrivateInboxJson(QString());
     m_autoSyncInFlight = true; // same wallet runtime and serialization as auto-sync
     setBackgroundSyncInFlight(true);
     setAccountBusy(true);
@@ -2881,9 +2889,10 @@ void FieldWalletBackend::continuePrivateScan(quint64 generation, QString account
                 applyExecutionAvailability(QString());
             }
             setBackgroundSyncInFlight(m_autoSyncAwaitingStatus);
+            const bool verifiedComplete = matches && complete && applyPrivateScanProgress(result, previous) &&
+                result.contains(QStringLiteral("privateSync"));
             if (matches) {
-                if (complete && applyPrivateScanProgress(result, previous) &&
-                    result.contains(QStringLiteral("privateSync"))) {
+                if (verifiedComplete) {
                     applyPrivateSync(result.value(QStringLiteral("privateSync")));
                     if(entry){
                         m_accountDisplayPending=false;
@@ -2918,6 +2927,7 @@ void FieldWalletBackend::continuePrivateScan(quint64 generation, QString account
             setPrivateScanProgressJson(QString());
             if(entry&&matches&&!m_autoSyncAwaitingStatus)refreshWalletTransactions();
             QTimer::singleShot(0, this, [this] { refreshExecutionAvailability(); });
+            if (verifiedComplete && !m_autoSyncAwaitingStatus) queuePrivateInboxAfterSync();
             scheduleAutoSync(m_autoSyncAwaitingStatus ? 60000 : 5 * 60 * 1000);
         }, Timeout(150 * 1000));
 }
@@ -6784,20 +6794,85 @@ void FieldWalletBackend::clearPrivateReceiptReview()
     setPrivateReceiptOutcomeJson(QString());
 }
 
+void FieldWalletBackend::invalidatePrivateInboxSyncRefresh()
+{
+    ++m_privateInboxSyncRefreshEpoch;
+    setPrivateInboxRefreshPending(false);
+    m_privateInboxExplicitRefresh=false;
+}
+
+void FieldWalletBackend::queuePrivateInboxAfterSync()
+{
+    if (walletState() != QStringLiteral("open") || accountKind() != QStringLiteral("private") ||
+        accountId().isEmpty() || storagePath().isEmpty()) return;
+    const auto epoch = ++m_privateInboxSyncRefreshEpoch;
+    setPrivateInboxRefreshPending(true);
+    const auto account = accountId().toLower(), storage = storagePath(), zone = zoneBindingJson();
+    // Let the already scheduled dashboard/asset/status reads finish first.
+    // Only a local timer waits; no additional sync or chain query is launched.
+    QTimer::singleShot(0, this, [this,epoch,account,storage,zone] {
+        continuePrivateInboxAfterSync(epoch,account,storage,zone);
+    });
+}
+
+void FieldWalletBackend::continuePrivateInboxAfterSync(quint64 epoch, QString account,
+                                                       QString storage, QString zone, unsigned waits)
+{
+    if (epoch != m_privateInboxSyncRefreshEpoch || !privateInboxRefreshPending() ||
+        account != accountId().toLower() || storage != storagePath() || zone != zoneBindingJson() ||
+        walletState() != QStringLiteral("open") || accountKind() != QStringLiteral("private")) return;
+    if (walletBusy() || walletSwitchBusy() || accountBusy() || m_autoSyncInFlight ||
+        m_autoSyncAwaitingStatus || m_privateEntryPending || privateScanInFlight() ||
+        m_executionStatusInFlight || !trackedAssetsLoaded() || m_autoTrackInFlight ||
+        assetsRefreshInFlight() || privateInboxBusy() || privateReceiptBusy() ||
+        sendBusy() || sendReviewBusy() || sendExecuteBusy() || approvalBusy() || approvalSubmitting() ||
+        approvalStatusUncertain() || m_sendPreparedForContext || (m_foregroundActive && !m_privateInboxExplicitRefresh)) {
+        // Bound local waiting (30 seconds). The existing periodic/popup
+        // Inbox read handles later availability without hammering Core.
+        if (waits >= 120) {
+            setPrivateInboxJson(compactReceiptJson({{"accountId",account},{"ok",false}}));
+            invalidatePrivateInboxSyncRefresh();
+            return;
+        }
+        QTimer::singleShot(250, this, [this,epoch,account,storage,zone,waits] {
+            continuePrivateInboxAfterSync(epoch,account,storage,zone,waits+1);
+        });
+        return;
+    }
+    if (!privateInboxContext(account)) {
+        setPrivateInboxJson(compactReceiptJson({{"accountId",account},{"ok",false}}));
+        invalidatePrivateInboxSyncRefresh();
+        return;
+    }
+    setPrivateInboxRefreshPending(false); m_privateInboxExplicitRefresh=false;
+    refreshPrivateInbox(account);
+}
+
 void FieldWalletBackend::refreshPrivateInbox(QString account)
 {
     account = account.trimmed().toLower();
     if (!privateInboxContext(account) || privateInboxBusy() || privateReceiptBusy() ||
-        sendExecuteBusy() || sendReviewBusy() || approvalBusy())
+        m_privateEntryPending || privateScanInFlight() || sendExecuteBusy() || sendReviewBusy() ||
+        approvalBusy() || approvalSubmitting() || approvalStatusUncertain() || m_sendPreparedForContext)
         return;
+    if (accountBusy() || walletBusy() || assetsRefreshInFlight() || m_executionStatusInFlight ||
+        !trackedAssetsLoaded() || m_autoTrackInFlight) {
+        // Opening/Refresh in the Inbox may arrive during an ordinary dashboard read.
+        // Keep its loading state until that read terminates, without a second sync.
+        if (!privateInboxRefreshPending()) queuePrivateInboxAfterSync();
+        if (m_foregroundActive) m_privateInboxExplicitRefresh=true;
+        return;
+    }
+    // Any accepted scoped read fulfills the queued post-sync refresh.
+    invalidatePrivateInboxSyncRefresh();
     const auto generation = ++m_privateInboxGeneration;
     const auto scope = storagePath();
     setPrivateInboxBusy(true);
     m_logos->field_wallet.wallet_list_private_inboxAsyncResult(account,
         [this, account, scope, generation](logos::AsyncResult<QString> outcome) {
-            setPrivateInboxBusy(false);
             if (generation != m_privateInboxGeneration || scope != storagePath() ||
                 !privateInboxContext(account)) {
+                setPrivateInboxBusy(false);
                 const auto current=accountId().toLower();
                 if (privateInboxContext(current))
                     QTimer::singleShot(0,this,[this,current] { refreshPrivateInbox(current); });
@@ -6808,6 +6883,7 @@ void FieldWalletBackend::refreshPrivateInbox(QString account)
                 !raw.value("ok").toBool() || raw.value("accountId").toString() != account ||
                 !raw.value("messages").isArray()) {
                 setPrivateInboxJson(compactReceiptJson({{"accountId",account},{"ok",false}}));
+                setPrivateInboxBusy(false);
                 return;
             }
             QJsonArray messages;
@@ -6822,12 +6898,14 @@ void FieldWalletBackend::refreshPrivateInbox(QString account)
                     (status != "pending" && status != "submitted" && status != "indeterminate" &&
                      status != "included" && status != "reverted") || !receiptDecimalValid(amount)) {
                     setPrivateInboxJson(compactReceiptJson({{"accountId",account},{"ok",false}}));
+                    setPrivateInboxBusy(false);
                     return;
                 }
                 positions.insert(position);
                 const auto kind=entry.value("creditKind").toString("payment");
                 if(kind!="payment"&&kind!="fee_refund"&&(kind!="token"||!validReceiptTokenIdentity(entry)||!isHex64(entry.value("publicationCommitment").toString()))){
                     setPrivateInboxJson(compactReceiptJson({{"accountId",account},{"ok",false}}));
+                    setPrivateInboxBusy(false);
                     return;
                 }
                 QJsonObject shown{{"position",position},{"status",status},
@@ -6857,6 +6935,7 @@ void FieldWalletBackend::refreshPrivateInbox(QString account)
             }
             setPrivateInboxJson(compactReceiptJson({{"accountId",account},{"ok",true},
                 {"listingAvailable",raw.value("listingAvailable").toBool(true)},{"messages",messages}}));
+            setPrivateInboxBusy(false);
             if(newTerminal) refreshWalletTransactions();
             if(newTokenTerminal) refreshTrackedAssets();
         }, Timeout(30000));

@@ -4266,6 +4266,85 @@ private slots:
     }
 
 
+    void privateInboxRefreshesAfterVerifiedEntryAndManualSyncWithoutClaim() {
+        auto& st=account_test::state;
+        st.inventories[st.storage].append(account_test::account(privateId,"private"));
+        st.privateInboxStatus={{"available",true},{"receiveKeysExport",true}};
+        const auto list = [&](const QString& account, bool pending) {
+            QJsonArray messages;
+            if(pending)messages.append(QJsonObject{{"receivingAccount",account},{"position","10"},
+                {"status","pending"},{"amountBaseUnits","1000000"}});
+            return account_test::encode({{"ok",true},{"accountId",account},{"messages",messages}});
+        };
+        auto deliver=[&](){QVERIFY(bool(st.deferredInbox));auto cb=std::move(st.deferredInbox);st.deferredInbox={};cb();};
+        FieldWalletBackend backend;backend.refreshWallet();
+        QCOMPARE(st.inboxReads,0);
+        st.deferAutoSync=true;st.inboxReply=list(privateId,true);
+        backend.selectAccount(privateId);
+        QCOMPARE(st.autoSyncs,1);QVERIFY(backend.privateScanInFlight());
+        backend.refreshPrivateInbox(privateId);QCOMPARE(st.inboxReads,0);
+        st.pendingAutoSync();QTRY_COMPARE(st.inboxReads,1);
+        QCOMPARE(st.inboxAccounts.last(),privateId);QVERIFY(backend.privateInboxBusy());
+        backend.refreshPrivateInbox(privateId);QCOMPARE(st.inboxReads,1);
+        deliver();QVERIFY(backend.privateInboxJson().contains("1000000"));
+        QCOMPARE(st.receiptClaims,0);
+        // User manual sync refreshes the same account, and empty result removes old badge.
+        st.inboxReply=list(privateId,false);
+        backend.syncPrivateBalance();QCOMPARE(st.autoSyncs,2);
+        QVERIFY(backend.privateInboxJson().isEmpty());
+        st.pendingAutoSync();QTRY_COMPARE(st.inboxReads,2);deliver();
+        QCOMPARE(QJsonDocument::fromJson(backend.privateInboxJson().toUtf8()).object().value("messages").toArray().size(),0);
+        // Switching while an inbox read is in flight invalidates its result.
+        st.inboxReply=list(privateId,true);
+        backend.refreshPrivateInbox(privateId);QTRY_COMPARE(st.inboxReads,3);
+        backend.selectAccount(publicId);QCOMPARE(backend.accountId(),publicId);
+        deliver();QVERIFY(backend.privateInboxJson().isEmpty());
+        QTest::qWait(50);QCOMPARE(st.inboxReads,3);QCOMPARE(st.receiptClaims,0);
+        // Failed private sync never schedules a fresh list pretending it is current.
+        st.autoSyncReply=account_test::encode({{"ok",false},{"code","chain_sync_failed"}});
+        backend.selectAccount(privateId);QCOMPARE(st.autoSyncs,3);st.pendingAutoSync();
+        QTest::qWait(50);QCOMPARE(st.inboxReads,3);QVERIFY(backend.privateInboxJson().isEmpty());
+        QCOMPARE(st.receiptClaims,0);
+    }
+    void privateInboxSwitchToAnotherPrivateWaitsForOldReadThenRefreshesNewScope() {
+        auto& st=account_test::state;
+        const QString another=QString(64,'e');
+        st.inventories[st.storage].append(account_test::account(privateId,"private"));
+        st.inventories[st.storage].append(account_test::account(another,"private"));
+        st.privateInboxStatus={{"available",true},{"receiveKeysExport",true}};
+        st.inboxReply=account_test::encode({{"ok",true},{"accountId",privateId},{"messages",QJsonArray{}}});
+        FieldWalletBackend backend;backend.refreshWallet();
+        backend.selectAccount(privateId);
+        QTRY_COMPARE(st.inboxReads,1);QVERIFY(backend.privateInboxBusy());
+        st.deferAutoSync=true;
+        backend.selectAccount(another);
+        QCOMPARE(backend.accountId(),another);
+        QCOMPARE(st.autoSyncs,1);
+        QVERIFY(backend.privateInboxJson().isEmpty());
+        st.inboxReply=account_test::encode({{"ok",true},{"accountId",another},{"messages",QJsonArray{}}});
+        auto old=std::move(st.deferredInbox);st.deferredInbox={};old();
+        QTRY_COMPARE(st.autoSyncs,2);
+        QVERIFY(backend.privateInboxJson().isEmpty());
+        st.pendingAutoSync();QTRY_COMPARE(st.inboxReads,2);
+        QCOMPARE(st.inboxAccounts.last(),another);
+        auto latest=std::move(st.deferredInbox);latest();
+        QCOMPARE(QJsonDocument::fromJson(backend.privateInboxJson().toUtf8()).object().value("accountId").toString(),another);
+        QCOMPARE(st.receiptClaims,0);
+    }
+
+    void privateInboxRefreshesOnRememberedPrivateOpen() {
+        auto& st=account_test::state;
+        st.inventories[st.storage].prepend(account_test::account(privateId,"private"));
+        st.privateInboxStatus={{"available",true},{"receiveKeysExport",true}};
+        st.inboxReply=account_test::encode({{"ok",true},{"accountId",privateId},{"messages",QJsonArray{}}});
+        FieldWalletBackend backend;backend.refreshWallet();
+        QCOMPARE(backend.accountId(),privateId);QCOMPARE(st.autoSyncs,1);
+        QTRY_COMPARE(st.inboxReads,1);QCOMPARE(st.inboxAccounts.last(),privateId);
+        auto cb=std::move(st.deferredInbox);cb();
+        QVERIFY(QJsonDocument::fromJson(backend.privateInboxJson().toUtf8()).object().value("ok").toBool());
+        QCOMPARE(st.receiptClaims,0);
+    }
+
     void privateInboxRejectsStaleAndCrossAccountResultsAndSingleDispatch() {
         useKeyAccounts();
         auto& st=account_test::state;
