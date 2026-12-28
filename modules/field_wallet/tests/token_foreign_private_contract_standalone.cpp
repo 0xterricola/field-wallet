@@ -2,6 +2,7 @@
 // Offline standalone model test, no module, FFI, wallet, or chain access.
 #include "token_attempt_journal.h"
 #include "transaction_request_persistence.h"
+#include "transaction_state.h"
 #include "receipt_reconciliation.h"
 #include "token_foreign_private_scope.h"
 #include <cassert>
@@ -90,6 +91,56 @@ int main() {
     q.token_definition=i.definition; q.token_private_recipient=i.recipient; q.token_route=i.route;
     q.token_receive_request="field-token-receive:v1:"+std::string(1995,'A'); q.token_receive_request_sha256=sha256Hex(q.token_receive_request);
     auto req=store.createProgramCallReview(q); assert(req&&*req==1);
+    {
+        char temp[]="/tmp/field-keyless-preview-XXXXXX";
+        assert(::mkdtemp(temp));
+        const auto dir=std::filesystem::canonical(temp);
+        auto request=q;request.wallet_storage_path=(dir/"wallet.json").string();
+        auto failure=nlohmann::json{{"success",false},{"tx_hash",""},{"is_dry_run",false},{"dry_run",nullptr},{"fee",nullptr},{"error","async token result: 8"}};
+        TransactionState state;state.initialize(dir);
+        const auto requestId=state.createProgramCallReview(request).id;assert(requestId);
+        assert(state.beginOwnedPrivatePreview(*requestId));
+        assert(keylessPublicForeignPreviewFailure(*state.find(*requestId),failure.dump()));
+        for(const auto& key:{"is_dry_run","dry_run","fee"}){
+            auto inconsistent=failure;inconsistent[key]=true;
+            assert(!keylessPublicForeignPreviewFailure(*state.find(*requestId),inconsistent.dump()));
+        }
+        assert(state.markIndeterminate(*requestId,failure.dump(),true));
+        assert(!state.recoverKeylessForeignPreview(*requestId,"/wrong",request.program_zone_id));
+        assert(!state.recoverKeylessForeignPreview(*requestId,request.wallet_storage_path,"wrong"));
+        const auto markerDir=dir/kAttemptDir;
+        assert(std::filesystem::create_directory(markerDir));assert(::chmod(markerDir.c_str(),0700)==0);
+        auto malformed=markerDir/"unexpected";std::ofstream(malformed)<<"invalid";
+        assert(!state.recoverKeylessForeignPreview(*requestId,request.wallet_storage_path,request.program_zone_id));
+        std::filesystem::remove(malformed);
+        // A syntactically valid attempt for this request must never be healed,
+        // even with the legacy preview flag. Use a separate unrelated request
+        // marker to show scanning is not a blanket block.
+        auto marker=i;
+        marker.root.identity.request_id=*requestId;
+        marker.root.identity.wallet_scope_hash=sha256Hex(request.wallet_storage_path);
+        marker.root.identity.nonce="2";
+        ForeignPrivateFreshQuote exact{{marker.root.identity,10,90,200,"100","150",true,true,true,true},envelope,true,true,true,true,false,true,false};
+        assert(recordAttempt(dir,marker,*digest(marker),marker,exact,true,true));
+        assert(!state.recoverKeylessForeignPreview(*requestId,request.wallet_storage_path,request.program_zone_id));
+        // This is a disposable fixture. Remove the marker to simulate a
+        // separate history where only a read-only failure existed.
+        std::filesystem::remove(markerDir/(*attemptName(marker)));
+        marker.root.identity.request_id=*requestId+1;
+        marker.root.identity.nonce="3";exact.quote.identity=marker.root.identity;
+        assert(recordAttempt(dir,marker,*digest(marker),marker,exact,true,true));
+        TransactionState restart;restart.initialize(dir);
+        assert(restart.recoverKeylessForeignPreview(*requestId,request.wallet_storage_path,request.program_zone_id));
+        assert(restart.find(*requestId)->status==TransactionRequestStatus::Pending);
+        assert(!restart.find(*requestId)->private_token_preview&&!restart.find(*requestId)->initial_fee_check_unverified);
+        assert(restart.beginOwnedPrivatePreview(*requestId));
+        auto unexpected=failure;unexpected["tx_hash"]=value('a');
+        assert(!keylessPublicForeignPreviewFailure(*restart.find(*requestId),unexpected.dump()));
+        assert(restart.markIndeterminate(*requestId,unexpected.dump(),true));
+        assert(!restart.recoverKeylessForeignPreview(*requestId,request.wallet_storage_path,request.program_zone_id));
+        std::filesystem::remove_all(dir);
+    }
+
     const auto serialized=transactionStoreToJsonString(store);
     auto restored=transactionStoreFromJsonString(serialized); assert(restored);
     auto duplicate=serialized; duplicate.insert(1,"\"version\":10,");

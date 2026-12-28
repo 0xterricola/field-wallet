@@ -5482,6 +5482,8 @@ bool FieldWalletModule::finishOwnedPrivatePreview(uint64_t request_id,const fiel
         result.error==FfiOperationError_Success,result.payload);
     if(result.attempted&&preview.outcome==field::RefreshOutcome::Proceed&&preview.review)
         return transaction_state_.completeOwnedPrivatePreview(request_id);
+    if(result.attempted&&result.session_usable&&field::keylessPublicForeignPreviewFailure(*now,result.payload))
+        return transaction_state_.completeOwnedPrivatePreview(request_id);
     if(!transaction_state_.markIndeterminate(request_id,result.payload,true))
         transaction_state_.quarantine(request_id,result.payload);
     return false;
@@ -7440,6 +7442,19 @@ std::string FieldWalletModule::approval_list_transaction_requests()
         out["ok"] = false;
         out["code"] = "approval_not_authorized";
         return out.dump();
+    }
+
+    const auto scope=activeWalletScope(),zone=providerGrantZone();
+    if(!scope.empty()&&!zone.empty()&&wallet_open_&&!sync_incomplete_&&!zone_bound_pending_reopen_&&
+       account_persistence_.read().verified&&walletRuntime().lez_core.hasWalletLock()){
+        // Reopen only a proven keyless read-only failure. Unknown preview or
+        // actual execution remains visible in Activity and blocked.
+        for(const auto& q:transaction_state_.all()){
+            if(q.wallet_storage_path!=scope||q.program_zone_id!=zone||!field::recoverableKeylessForeignPreview(q))continue;
+            field::ExclusiveOperation exclusive(transaction_state_);
+            if(exclusive.acquired()&&scope==activeWalletScope()&&zone==providerGrantZone())
+                transaction_state_.recoverKeylessForeignPreview(q.id,scope,zone);
+        }
     }
 
     nlohmann::json requests =

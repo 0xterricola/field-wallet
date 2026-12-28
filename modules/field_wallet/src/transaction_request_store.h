@@ -231,6 +231,39 @@ inline bool associatedPrivateTokenRequest(const TransactionRequest& q){
          q.token_receive_request.empty()&&q.token_receive_request_sha256.empty();
 }
 
+// Both pinned public-source foreign-token quote paths enter a keyless,
+// read-only Rust branch before any signing or submission. Keep this narrowly
+// scoped to wallet-origin typed requests, never a private-source stock preview.
+inline bool keylessPublicForeignPreview(const TransactionRequest& q){
+    return q.origin==TransactionOrigin::Wallet&&q.account_kind==AccountKind::Public&&
+       ((q.token_route==token_review::kAssociatedForeignPrivateRoute&&associatedPrivateTokenRequest(q))||
+        (q.token_route==token_review::kForeignPublicSource&&foreignPrivateTokenRequest(q)));
+}
+// Recognize only an exact, categorical, no-hash error from the keyless
+// adapter. Unexpected result shapes, generic internal/poisoned errors, and
+// any hash remain indeterminate. The legacy status code labels are pinned.
+inline bool keylessPublicForeignPreviewFailure(const TransactionRequest& q,const std::string& payload)try{
+    if(!keylessPublicForeignPreview(q))return false;
+    const auto r=nlohmann::json::parse(payload,nullptr,false);
+    if(!r.is_object()||r.size()!=6||!r.contains("success")||r["success"]!=false||
+       !r.contains("tx_hash")||r["tx_hash"]!=""||!r.contains("is_dry_run")||r["is_dry_run"]!=false||
+       !r.contains("dry_run")||!r["dry_run"].is_null()||!r.contains("fee")||!r["fee"].is_null()||
+       !r.contains("error")||!r["error"].is_string())return false;
+    const auto prefix=q.token_route==token_review::kAssociatedForeignPrivateRoute?
+        std::string("associated private token result: "):std::string("async token result: ");
+    const auto error=r["error"].get<std::string>();
+    for(int code:{3,8,10,11,12,16,17,20,21,26})
+        if(error==prefix+std::to_string(code))return true;
+    return false;
+}catch(...){return false;}
+inline bool recoverableKeylessForeignPreview(const TransactionRequest& q){
+    return keylessPublicForeignPreview(q)&&q.status==TransactionRequestStatus::Indeterminate&&
+        q.private_token_preview&&q.initial_fee_check_unverified&&
+        !q.program_approval&&!q.private_token_approval&&!q.token_approval&&!q.foreign_token_approval&&
+        !q.token_link_approval&&!q.associated_token_approval&&!q.associated_private_approval&&
+        q.program_approval_digest.empty()&&keylessPublicForeignPreviewFailure(q,q.result);
+}
+
 inline bool typedPrivateDeliveryRequest(const TransactionRequest& q) {
     return ownedPrivateTokenRequest(q)||foreignPrivateTokenRequest(q)||receiveLinkTokenRequest(q)||associatedPrivateTokenRequest(q);
 }
@@ -1359,6 +1392,15 @@ public:
 
     // Atomically replace the unsigned marker with the exact reviewed approval.
     // This is the only route-specific transition into approved dispatch.
+    // Caller must also prove no matching durable attempt or quarantine in
+    // the current wallet's locked journal before releasing the legacy marker.
+    bool recoverKeylessForeignPreview(uint64_t id){
+        auto it=requests_.find(id);if(it==requests_.end()||!recoverableKeylessForeignPreview(it->second))return false;
+        auto& q=it->second;q.status=TransactionRequestStatus::Pending;
+        q.private_token_preview=false;q.initial_fee_check_unverified=false;q.result.clear();
+        return true;
+    }
+
     bool beginOwnedPrivateExecution(uint64_t id,const token_review::OwnedPrivateIntent& review,
                                    const std::string& digest)
     {

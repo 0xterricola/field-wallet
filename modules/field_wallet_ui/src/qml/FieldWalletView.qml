@@ -990,6 +990,8 @@ Rectangle {
     }
 
     property string openedProviderApprovalKey: ""
+    property var walletReviewNoticeContext: null
+    property string walletReviewNoticeText: ""
 
     readonly property string providerApprovalKey:
         activeApproval ? JSON.stringify([
@@ -1020,6 +1022,22 @@ Rectangle {
 
     onApprovalVisibleChanged: {
         if (!approvalVisible) {
+            const lost = walletReviewNoticeContext
+            walletReviewNoticeContext = null
+            if (lost && openedProviderApprovalKey.length && !pendingProgramSubmission &&
+                    walletState === "open" && !privacyMode && lost.storage === storagePath &&
+                    lost.account === liveAccountId && lost.zone === (zoneBinding ? zoneBinding.zoneId : "") &&
+                    approvalError.indexOf("Fee check unverified") === 0) {
+                walletReviewNoticeText = "Fee check for draft #" + lost.id + " could not be verified. Check Activity and Drafts before retrying."
+                openedProviderApprovalKey = ""
+                Qt.callLater(function() {
+                    if (root.walletState === "open" && !root.privacyMode &&
+                            root.storagePath === lost.storage && root.liveAccountId === lost.account &&
+                            (root.zoneBinding ? root.zoneBinding.zoneId : "") === lost.zone)
+                        missingTokenReviewNotice.open()
+                })
+            }
+            openedProviderApprovalKey = ""
             if (!pendingProgramSubmission) { programPendingRequestId=""; programPendingTerms="" }
             walletRegistryRetryPending = false
             walletFeeEntryKey = ""
@@ -3948,11 +3966,13 @@ Rectangle {
         id: header
         property string title: ""
         property string subtitle: ""
+        property bool centered: false
         spacing: 4
         Text {
             objectName: "dialogHeaderTitle"
             Layout.fillWidth: true
             text: header.title
+            horizontalAlignment: header.centered ? Text.AlignHCenter : Text.AlignLeft
             textFormat: Text.PlainText
             color: root.primary
             font.pixelSize: 19
@@ -3965,6 +3985,7 @@ Rectangle {
             Layout.fillWidth: true
             visible: text.length > 0
             text: header.subtitle
+            horizontalAlignment: header.centered ? Text.AlignHCenter : Text.AlignLeft
             textFormat: Text.PlainText
             color: root.secondary
             font.pixelSize: 12
@@ -6254,6 +6275,12 @@ Rectangle {
                 text: root.privateScanInFlight ? "Synchronizing private account…" : root.dashboardTargetAccount.length ? "Loading account…" : "Loading wallet…"
                 color: root.primary
                 font.pixelSize: 13
+            }
+            Text {
+                anchors.horizontalCenter: parent.horizontalCenter
+                text: "Fetching balances and activity."
+                color: root.secondary
+                font.pixelSize: 11
             }
         }
         MouseArea { anchors.fill: parent; hoverEnabled: true }
@@ -9058,9 +9085,9 @@ Rectangle {
         modal: true
         focus: true
         anchors.centerIn: parent
-        width: Math.min(addMode ? 460 : 520, root.width - 40)
+        width: Math.min(compactLoading ? 320 : addMode ? 460 : 520, root.width - 40)
         height: Math.min(
-            compactLoading ? (receiveLinkStage || foreignRecipientChecking ? 242 : 184) : tokenHeader.implicitHeight
+            compactLoading ? (receiveLinkStage || foreignRecipientChecking ? 208 : 170) : tokenHeader.implicitHeight
                 + (queuedReceiveLink ? savedReceiveLinkNotice.implicitHeight
                     : foreignRecipientPaused ? foreignRecipientPausedNotice.implicitHeight
                     : receiveLinkStage ? receiveRequestStage.implicitHeight
@@ -9069,7 +9096,7 @@ Rectangle {
                         + (root.backgroundSyncBusy ? tokenSyncNotice.implicitHeight + 16 : 0) : tokenForm.implicitHeight)
                 + tokenFooter.implicitHeight + 32 + topPadding + bottomPadding,
             Math.max(0, root.height - 40))
-        padding: 24
+        padding: compactLoading ? 16 : 24
         closePolicy: compactLoading || (root.backend && root.backend.sendExecuteBusy)
             ? Popup.NoAutoClose : Popup.CloseOnEscape
 
@@ -9347,12 +9374,13 @@ Rectangle {
         ColumnLayout {
           id: sendDialogColumn
           anchors.fill: parent
-          spacing: 16
+          spacing: tokenDialog.compactLoading ? 8 : 16
 
           DialogHeader {
               Layout.fillWidth: true
             id: tokenHeader
             objectName: "tokenHeader"
+            centered: tokenDialog.compactLoading
             title: tokenDialog.receiveLinkPreparing ? "Checking token program history…" : tokenDialog.queuedReceiveLink ? "Draft saved" : tokenDialog.tokenLoading && tokenDialog.receiveMode ? "Checking token holding…" : tokenDialog.tokenLoading && tokenDialog.addMode ? "Inspecting token…" : tokenDialog.receiveMode && tokenDialog.result && tokenDialog.result.state === "ready" ? "Receive " + tokenDialog.receiveTokenName : tokenDialog.recipientChecking || tokenDialog.foreignRecipientChecking || tokenDialog.foreignRecipientPaused ? "Checking recipient…" : tokenDialog.requestStatus === "saving" ? "Saving request…" : tokenDialog.openingQueuedReview ? "Opening review…" : tokenDialog.sendMode ? "Send token" : tokenDialog.receiveMode ? "Receive token" : tokenDialog.trackedRecord ? "Token details" : "Add token"
             subtitle: tokenDialog.queuedReceiveLink ? "Nothing signed or sent." : tokenDialog.compactLoading || tokenDialog.receiveLinkStage || tokenDialog.foreignRecipientPaused ? "" : tokenDialog.sendMode ? "Choose the recipient and amount." : tokenDialog.receiveMode ? "" : tokenDialog.trackedRecord ? "Inspect this token and its holdings." : tokenDialog.addReady ? "" : "Enter its token definition address."
           }
@@ -9381,7 +9409,12 @@ Rectangle {
               Layout.fillWidth: true
               visible: tokenDialog.compactLoading
               horizontalAlignment: Text.AlignHCenter
-              text: "Nothing signed or sent."
+              text: tokenDialog.foreignRecipientChecking || tokenDialog.recipientChecking
+                    ? "Checking whether the recipient can receive this token."
+                    : tokenDialog.receiveLinkPreparing ? "Verifying the token holding and its history."
+                    : tokenDialog.openingQueuedReview ? "Opening your saved draft."
+                    : tokenDialog.requestStatus === "saving" ? "Saving this unsigned draft."
+                    : "Checking token details. Nothing signed or sent."
               color: root.secondary
               font.pixelSize: 11
           }
@@ -10169,6 +10202,7 @@ Rectangle {
                     DialogActionButton {
                         objectName: "prepareOwnedPrivateTokenTransferButton"
                         Layout.fillWidth: true
+                        visualRole: "primary"
                         visible: !tokenDialog.foreignTokenDestination && (tokenDialog.privateTokenDestination || tokenDialog.privateSource)
                         enabled: tokenDialog.reviewable && tokenDialog.contextValid && !tokenDialog.requestStatus && tokenDialog.ownedPublicRecipientValid &&
                             (tokenDialog.privateTokenDestination ? tokenDialog.ownedPrivateTokenRecipient.length === 64 :
@@ -10197,6 +10231,7 @@ Rectangle {
                     DialogActionButton {
                         objectName: "prepareForeignPrivateTokenTransferButton"
                         Layout.fillWidth: true
+                        visualRole: "primary"
                         visible: tokenDialog.foreignTokenDestination && tokenDialog.foreignTokenAvailable
                         enabled: tokenDialog.contextValid && !root.privacyMode && !tokenDialog.requestStatus &&
                             tokenDialog.tokenRequestSyntax && tokenDialog.transferAmountRaw.length>0
@@ -10206,6 +10241,7 @@ Rectangle {
                     DialogActionButton {
                         objectName: "prepareAssociatedTokenTransferButton"
                         Layout.fillWidth: true
+                        visualRole: "primary"
                         visible: tokenDialog.associatedTransfer && !tokenDialog.privateSource
                         text: "Review token payment"
                         enabled: visible && tokenDialog.contextValid && !tokenDialog.requestStatus && tokenDialog.ownedPublicRecipientValid
@@ -10218,6 +10254,7 @@ Rectangle {
                     DialogActionButton {
                         objectName: "prepareTokenTransferButton"
                         Layout.fillWidth: true
+                        visualRole: "primary"
                         visible: !tokenDialog.foreignTokenDestination && !tokenDialog.privateTokenDestination && !tokenDialog.privateSource
                             && !tokenDialog.associatedAvailable && tokenDialog.transferPreflight !== null
                             && tokenDialog.transferPreflight.state === "verified"
@@ -10269,6 +10306,7 @@ Rectangle {
                     DialogActionButton {
                         objectName: "reviewTokenTransferButton"
                         Layout.fillWidth: true
+                        visualRole: "primary"
                         visible: tokenTransferTip.visible
                         enabled: visible && tokenDialog.contextValid
                             && tokenDialog.transferTipBaseUnits.length > 0
@@ -10974,13 +11012,14 @@ Rectangle {
             Layout.fillWidth: true
             spacing: 10
 
+            Item { Layout.fillWidth: true; visible: tokenDialog.compactLoading }
             DialogActionButton {
                 id: closeTokenAction
                 objectName: "closeTokenButton"
                 visualRole: "secondary"
-                Layout.preferredWidth: 100
+                Layout.preferredWidth: tokenDialog.compactLoading ? Math.max(130, implicitWidth) : 100
                 enabled: !root.backend.sendExecuteBusy
-                text: tokenDialog.foreignRecipientChecking ? "Stop checking" : tokenDialog.addAddressStage || tokenDialog.receiveLinkPreparing ? "Cancel" : "Close"
+                text: tokenDialog.foreignRecipientChecking || tokenDialog.receiveLinkPreparing ? "Cancel check" : tokenDialog.addAddressStage ? "Cancel" : "Close"
                 onClicked: tokenDialog.close()
             }
 
@@ -13954,6 +13993,14 @@ Rectangle {
                 color: root.primary
                 font.pixelSize: 14
             }
+            Text {
+                Layout.fillWidth: true
+                horizontalAlignment: Text.AlignHCenter
+                wrapMode: Text.WordWrap
+                text: "Looking for incoming payments to this account."
+                color: root.secondary
+                font.pixelSize: 11
+            }
           }
           ColumnLayout {
             objectName: "privateInboxReadyView"
@@ -14601,9 +14648,44 @@ Rectangle {
             return
         if (backend && backend.clearProviderReview)
             backend.clearProviderReview()
-        if (walletTokenApproval) walletFeeEntryKey = expectedKey
+        if (walletTokenApproval) {
+            walletFeeEntryKey = expectedKey
+            walletReviewNoticeContext = {id: String(activeApproval.requestId), storage: storagePath,
+                account: liveAccountId, zone: zoneBinding ? zoneBinding.zoneId : ""}
+        } else walletReviewNoticeContext = null
         openedProviderApprovalKey = expectedKey
         if (walletTokenApproval) Qt.callLater(beginWalletFeeOnOpen)
+    }
+
+    Popup {
+        id: missingTokenReviewNotice
+        objectName: "missingTokenReviewNotice"
+        modal: true
+        focus: true
+        anchors.centerIn: parent
+        width: Math.min(360, root.width - 40)
+        padding: 16
+        closePolicy: Popup.CloseOnEscape
+        background: Rectangle { color: fieldTheme.dialog; radius: 16; border.color: root.line }
+        ColumnLayout {
+            width: parent.width
+            spacing: 12
+            DialogHeader { Layout.fillWidth: true; title: "Review needs attention" }
+            Text {
+                Layout.fillWidth: true
+                text: root.walletReviewNoticeText
+                color: root.secondary
+                font.pixelSize: 13
+                wrapMode: Text.WordWrap
+            }
+            DialogActionButton {
+                Layout.alignment: Qt.AlignRight
+                Layout.preferredWidth: 120
+                Layout.preferredHeight: 40
+                text: "Close"
+                onClicked: missingTokenReviewNotice.close()
+            }
+        }
     }
 
     Popup {
@@ -15831,6 +15913,7 @@ Rectangle {
                     Layout.fillWidth: true
                     id: approvalHeader
                     objectName: "providerApprovalHeader"
+                    centered: providerApprovalDialogBox.processing
                     title: providerApprovalDialogBox.reviewingProgram
                         ? ((root.walletFeeEntryKey || root.programReviewOperation === "fee") ? "Calculating fee…" : "Checking registry…" )
                         : providerApprovalDialogBox.submitting
@@ -16685,9 +16768,9 @@ Rectangle {
                 DialogActionButton {
                     objectName: "walletTokenQuoteLater"
                     Layout.alignment: Qt.AlignHCenter
-                    Layout.preferredWidth: 110
+                    Layout.preferredWidth: Math.max(130, implicitWidth)
                     visible: providerApprovalDialogBox.reviewingProgram && root.walletTokenApproval
-                    text: "Later"
+                    text: "Keep draft"
                     visualRole: "secondary"
                     onClicked: root.openedProviderApprovalKey = ""
                 }
@@ -16707,11 +16790,11 @@ Rectangle {
 
                     DialogActionButton {
                         objectName: "approvalLaterButton"
-                        Layout.preferredWidth: 100
-                        Layout.minimumWidth: 64
+                        Layout.preferredWidth: root.walletTokenApproval ? Math.max(112, implicitWidth) : 100
+                        Layout.minimumWidth: root.walletTokenApproval ? Math.max(64, Math.min(100, implicitWidth)) : 64
                         Layout.fillWidth: providerApprovalDialogBox.narrow
                         Layout.fillHeight: true
-                        text: "Later"
+                        text: root.walletTokenApproval ? "Keep draft" : "Later"
                         enabled: !root.approvalBusy
                         onClicked: root.openedProviderApprovalKey = ""
                     }
@@ -16838,6 +16921,7 @@ Rectangle {
                                 (!root.programRiskRequired || root.programRiskAcknowledgedDigest === root.genericProgramFee.approvalDigest)
                             onClicked: {
                                 if(root.genericProgramFee && root.activeApproval) {
+                                    root.walletReviewNoticeContext=null
                                     root.programPendingRequestId=String(root.activeApproval.requestId)
                                     root.programPendingTerms=root.programPendingDescription(root.activeApproval,root.genericProgramFee)
                                     if(root.ownedPrivateTokenApproval)
@@ -16858,7 +16942,7 @@ Rectangle {
                         text: providerApprovalDialogBox.submitting
                             ? "Keep Field Wallet open."
                             : providerApprovalDialogBox.reviewingProgram
-                            ? "Nothing signed or sent."
+                            ? (root.walletTokenApproval ? "Saved in Drafts. Nothing signed or sent." : "Nothing signed or sent.")
                             : root.approvalError.length > 0
                             ? "Read the result above before proceeding."
                             : root.walletTokenApproval && !root.genericProgramFee

@@ -8868,7 +8868,7 @@ void FieldWalletBackend::reviewProgramFeeImpl(QString requestText,int bufferPerc
                     setApprovalError(QStringLiteral("Recipient verification is still in progress. Nothing has been signed or sent. Check the fee again when ready."));
                 }else if(privateRoute && (!outcome.ok() || r.value("code")=="token_fee_check_unverified")){
                     setApprovalError(QStringLiteral("Fee check unverified. Check Activity; do not retry."));
-                    refreshApprovals();
+                    refreshApprovalsImpl(true);
                 }else if(r.value("code")=="associated_account_unresolved")
                     setApprovalError(QStringLiteral("This account has an unresolved transaction. Check its status in Activity before reviewing this holding. Nothing was signed or sent."));
                 else if(r.value("code")=="associated_token_head_changed")

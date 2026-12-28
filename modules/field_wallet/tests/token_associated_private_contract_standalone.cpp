@@ -73,5 +73,18 @@ int main()
     assert(associatedPrivateReceiptMatches(foreign,hash,dispatch,receipt,foreignEvidence));
     foreignEvidence["deliveryEvidence"]="clear_publication";assert(!associatedPrivateReceiptMatches(foreign,hash,dispatch,receipt,foreignEvidence));
     assert(attemptName(foreign)==attemptNameForIdentity(foreign.root.identity));
+    r.token_route=foreign.route;r.token_receive_request=link;r.token_receive_request_sha256=sha256Hex(link);
+    TransactionRequestStore previewStore;auto previewId=previewStore.createProgramCallReview(r);assert(previewId);
+    assert(previewStore.beginOwnedPrivatePreview(*previewId));
+    const auto failure=nlohmann::json{{"success",false},{"tx_hash",""},{"is_dry_run",false},{"dry_run",nullptr},{"fee",nullptr},{"error","associated private token result: 8"}};
+    assert(keylessPublicForeignPreviewFailure(*previewStore.find(*previewId),failure.dump()));
+    assert(previewStore.markIndeterminate(*previewId,failure.dump(),true));
+    assert(previewStore.recoverKeylessForeignPreview(*previewId));
+    assert(previewStore.find(*previewId)->status==TransactionRequestStatus::Pending);
+    assert(previewStore.beginOwnedPrivatePreview(*previewId));
+    assert(previewStore.beginAssociatedPrivateExecution(*previewId,foreign,*digest(foreign)));
+    assert(previewStore.markIndeterminate(*previewId,failure.dump(),true));
+    assert(!previewStore.recoverKeylessForeignPreview(*previewId)); // actual execution never reset
+
     std::cout<<"ATA private model, V13 restart and foreign binding PASS\n";
 }

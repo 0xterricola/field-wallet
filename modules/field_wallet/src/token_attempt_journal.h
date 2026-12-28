@@ -15,6 +15,8 @@
 #include "token_associated_intent.h"
 #include "token_associated_private_intent.h"
 #include <concepts>
+#include <dirent.h>
+#include <map>
 #include "durable_file.h"
 
 namespace field::token_review {
@@ -166,6 +168,67 @@ inline bool tokenNonceAvailable(const std::filesystem::path& path,
     const auto hint=*name+".tx";
     return ::fstatat(dir.get(),hint.c_str(),&st,AT_SYMLINK_NOFOLLOW)!=0&&errno==ENOENT;
 }
+
+// An old read-only preview has no approved nonce. Before recovering that
+// exact request, prove absence of its ID from the append-only marker set.
+// Bounded owner-only reads; unknown/malformed/orphan entries fail closed.
+// Caller holds the wallet lease and the transaction state's exclusive slot.
+inline bool noTokenAttemptForRequest(const std::filesystem::path& path,uint64_t request_id)try{
+    using namespace durable_detail;
+    std::error_code ec;
+    if(!request_id||path!=std::filesystem::canonical(path,ec)||ec)return false;
+    const auto wallet=openAnchor(path);
+    if(!ownerOnly(wallet,true))return false;
+    struct stat st{};
+    if(::fstatat(wallet.get(),kAttemptDir,&st,AT_SYMLINK_NOFOLLOW)!=0)return errno==ENOENT;
+    const auto dir=walkNoFollow(wallet,kAttemptDir,false);
+    if(!ownerOnly(dir,true))return false;
+    Fd duplicate(::dup(dir.get()));if(!duplicate.ok())return false;
+    DIR* raw=::fdopendir(duplicate.get());if(!raw)return false;duplicate.release();
+    struct Close{DIR* d;~Close(){::closedir(d);}} close{raw};
+    std::map<std::string,std::string> markers,hints;
+    std::size_t entries=0,total=0;
+    for(;;){
+        errno=0;auto* entry=::readdir(raw);
+        if(!entry){if(errno)return false;break;}
+        std::string name=entry->d_name;
+        if(name=="."||name=="..")continue;
+        if(++entries>1024)return false;
+        const bool hint=name.size()==72&&name.ends_with(".json.tx");
+        const bool marker=name.size()==69&&name.ends_with(".json");
+        if((!hint&&!marker)||!isProgramCallId(name.substr(0,64)))return false;
+        const auto bytes=readTokenRecord(dir,name);
+        if(!bytes|| (total+=bytes->size())>16*1024*1024)return false;
+        auto j=nlohmann::json::parse(*bytes,nullptr,false);
+        if(!j.is_object()||j.value("version",0)!=1||!j.contains("digest")||
+           !j["digest"].is_string()||!isProgramCallId(j["digest"].get<std::string>()))return false;
+        auto digest=j["digest"].get<std::string>();
+        if(hint){
+            if(j.size()!=3||!j.contains("txHash")||!j["txHash"].is_string()||
+               !isProgramCallId(j["txHash"].get<std::string>()))return false;
+            hints.emplace(name.substr(0,69),digest);
+        }else{
+            if(j.size()!=4||j.value("status",std::string{})!="indeterminate"||
+               !j.contains("review")||!j["review"].is_object()||!j["review"].contains("root"))return false;
+            const auto root=generic_approval::parseTerms(j["review"]["root"]);
+            if(!root||root->identity.request_id==request_id)return false;
+            // Check every marker against its complete typed terms, digest and
+            // canonical filename, not merely its editable root field.
+            const auto matches=[&](const auto& intent) {
+                return intent&&token_review::digest(*intent)==digest&&attemptName(*intent)==name;
+            };
+            const auto& review=j["review"];
+            if(!matches(parseTerms(review))&&!matches(parseOwnedPrivateTerms(review))&&
+               !matches(parseForeignPrivateTerms(review))&&!matches(parseReceiveLinkTerms(review))&&
+               !matches(parseAssociatedTerms(review))&&!matches(parseAssociatedPrivateTerms(review)))return false;
+            markers.emplace(name,digest);
+        }
+    }
+    for(const auto& [name,digest]:hints){
+        const auto it=markers.find(name);if(it==markers.end()||it->second!=digest)return false;
+    }
+    return true;
+}catch(...){return false;}
 
 template<TokenAttemptIntent T, class Quote>
 inline bool recordAttempt(const std::filesystem::path& canonical_wallet_dir,

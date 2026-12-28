@@ -661,6 +661,16 @@ public:
         });
     }
 
+    bool recoverKeylessForeignPreview(uint64_t id,const std::string& scope,const std::string& zone){
+        return persistMutation([&](TransactionRequestStore& store){
+            if(unsafe_||unmatched_quarantine_||!quarantined_.empty()||scope.empty()||zone.empty())return false;
+            const auto q=store.find(id);
+            if(!q||q->wallet_storage_path!=scope||q->program_zone_id!=zone||!recoverableKeylessForeignPreview(*q))return false;
+            if(!token_review::noTokenAttemptForRequest(std::filesystem::path(scope).parent_path(),id))return false;
+            return store.recoverKeylessForeignPreview(id);
+        });
+    }
+
     bool beginOwnedPrivateExecution(uint64_t id,const token_review::OwnedPrivateIntent& review,
                                    const std::string& digest)
     {
