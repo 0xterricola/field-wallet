@@ -4019,12 +4019,20 @@ Item {
                 compare(ack.parent, footer.parent)
                 tryVerify(function(){return ack.y + 1 >= viewport.y + viewport.height && footer.y + 1 >= ack.y + ack.height})
                 verify(!confirm.enabled)
+                verifyRiskReviewAccent(ack,confirm,false)
                 verify(findChild(view,"programRiskWarning").text.indexOf("does not bind exact code at settlement")>=0)
+                ack.clicked()
+                tryCompare(confirm,"enabled",true)
+                verifyRiskReviewAccent(ack,confirm,true)
+                ack.clicked()
+                tryCompare(confirm,"enabled",false)
+                verifyRiskReviewAccent(ack,confirm,false)
                 ack.clicked()
                 tryCompare(confirm,"enabled",true)
                 r.feeReview.approvalDigest="cc".repeat(32)
                 fakeBackend.approvalProgramVerificationJson=JSON.stringify(r)
                 tryCompare(confirm,"enabled",false)
+                verifyRiskReviewAccent(ack,confirm,false)
                 var bad=JSON.parse(JSON.stringify(r));bad.tokenTrust.elfSha256="ff".repeat(32)
                 fakeBackend.approvalProgramVerificationJson=JSON.stringify(bad)
                 tryCompare(ack,"visible",false)
@@ -4352,7 +4360,11 @@ Item {
                 verify(findChild(view,"providerApprovalViewport").visible)
                 verify(findChild(view,"providerApprovalFooter").visible)
                 compare(findChild(view,"providerApprovalHeader").title,"Review token transaction")
-                tryCompare(confirm,"enabled",false);findChild(view,"programMutableRiskAcknowledgment").clicked();tryCompare(confirm,"enabled",true)
+                var risk=findChild(view,"programMutableRiskAcknowledgment")
+                tryCompare(confirm,"enabled",false)
+                verifyRiskReviewAccent(risk,confirm,false)
+                risk.clicked();tryCompare(confirm,"enabled",true)
+                verifyRiskReviewAccent(risk,confirm,true)
                 compare(confirm.text,"Confirm and send")
                 compare(findChild(view,"approvalLaterButton").text,"Keep draft")
                 compare(findChild(view,"approvalRejectButton").text,"Cancel draft")
@@ -7448,6 +7460,21 @@ Item {
                 tryCompare(dialog,"transferSymbol","")
                 verify(amount.placeholderText.indexOf("raw integer units")>=0)
             }finally{dialog.close();tryCompare(dialog,"opened",false);fakeBackend.accountId=previousAccount}
+        }
+
+        function verifyRiskReviewAccent(ack, confirm, accepted) {
+            compare(ack.riskAccepted,accepted)
+            compare(ack.text.slice(0,2),accepted?"✓ ":"□ ")
+            compare(confirm.enabled,accepted)
+            if(accepted) {
+                compare(ack.visualRole,"secondary")
+                verify(ack.background.color!==Qt.color("#52D2F1"))
+                verifyTokenReviewAccent(confirm,true)
+            } else {
+                verifyTokenReviewAccent(ack,true)
+                compare(confirm.visualRole,"secondary")
+                compare(confirm.background.color,Qt.color("#172C43"))
+            }
         }
 
         function verifyTokenReviewAccent(button, isEnabled) {

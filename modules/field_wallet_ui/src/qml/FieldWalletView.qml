@@ -16752,8 +16752,10 @@ Rectangle {
                     Layout.preferredHeight: 34
                     enabled: !root.backgroundSyncBusy && !root.approvalBusy && !root.programSourceVerifying
                     visible: !providerApprovalDialogBox.processing && root.programRiskRequired && !!root.genericProgramFee
-                    visualRole: "secondary"
-                    text: (root.genericProgramFee && root.programRiskAcknowledgedDigest === root.genericProgramFee.approvalDigest ? "✓ " : "□ ") + (root.associatedPrivateTokenApproval && root.foreignTokenApproval ? "I accept linkage, delivery and upgrade risks" : root.associatedTokenApproval ? "I accept both programs’ upgrade risk" : root.foreignTokenApproval ? "I accept the linkage and delivery risks" : root.tokenLinkApproval ? "I accept the initialization link and upgrade risk" : "I accept the deployer's upgrade risk")
+                    readonly property bool riskAccepted: !!root.genericProgramFee &&
+                        root.programRiskAcknowledgedDigest === root.genericProgramFee.approvalDigest
+                    visualRole: riskAccepted ? "secondary" : "primary"
+                    text: (riskAccepted ? "✓ " : "□ ") + (root.associatedPrivateTokenApproval && root.foreignTokenApproval ? "I accept linkage, delivery and upgrade risks" : root.associatedTokenApproval ? "I accept both programs’ upgrade risk" : root.foreignTokenApproval ? "I accept the linkage and delivery risks" : root.tokenLinkApproval ? "I accept the initialization link and upgrade risk" : "I accept the deployer's upgrade risk")
                     onClicked: root.programRiskAcknowledgedDigest = root.genericProgramFee && root.programRiskAcknowledgedDigest !== root.genericProgramFee.approvalDigest ? root.genericProgramFee.approvalDigest : ""
                 }
 
@@ -16925,7 +16927,7 @@ Rectangle {
                             Layout.preferredWidth: 150
                             Layout.fillHeight: true
                             visible: root.programExecutionAvailable && (!root.walletTokenApproval || !!root.genericProgramFee)
-                            visualRole: "primary"
+                            visualRole: enabled ? "primary" : "secondary"
                             text: root.walletTokenInitialization ? "Confirm creation" : "Confirm and send"
                             enabled: !!root.genericProgramFee && !root.approvalBusy && !root.programSourceVerifying && !root.approvalStatusUncertain &&
                                 (!root.programRiskRequired || root.programRiskAcknowledgedDigest === root.genericProgramFee.approvalDigest)
