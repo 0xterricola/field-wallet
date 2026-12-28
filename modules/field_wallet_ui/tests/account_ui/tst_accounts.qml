@@ -2917,7 +2917,7 @@ Item {
             compare(view.unresolvedActivityCount,1)
             compare(view.visibleActivityEntries.map(function(e){return String(e.requestId)}).join(","),"40,39,41,42")
             tryVerify(function(){return list.itemAtIndex(0)!==null})
-            compare(findChild(list.itemAtIndex(0),"activitySectionTitle").text,"Pending activity")
+            compare(findChild(list.itemAtIndex(0),"activitySectionTitle").text,"Pending activity · 1")
             verify(findChild(list.itemAtIndex(0),"activityCheckStatus").visible)
             included.outcome="applied";included.pollable=false;included.receiptBlock="102"
             fakeBackend.walletTransactionsJson=JSON.stringify([newer,included,fee,oldest])
@@ -2925,6 +2925,44 @@ Item {
             compare(view.unresolvedActivityCount,0)
             compare(view.visibleActivityEntries.map(function(e){return String(e.requestId)}).join(","),"40,39,41,42")
         }
+        function test_activityPendingAndNeedsAttentionAreVisuallyDistinctWithoutRetry() {
+            var unknown=activityEntry(1,"indeterminate","",false)
+            unknown.unverifiedTxHash="ef".repeat(32)
+            var pending=activityEntry(2,"submitted","ab".repeat(32),true)
+            var done=activityEntry(3,"applied","cd".repeat(32),false)
+            fakeBackend.walletTransactionsJson=JSON.stringify([done,pending,unknown])
+            var list=findChild(view,"activityList")
+            try {
+                tryCompare(list,"count",3)
+                compare(view.unresolvedActivityCount,2)
+                compare(view.activityAttentionCount,1)
+                var first=list.itemAtIndex(0),second=list.itemAtIndex(1),third=list.itemAtIndex(2)
+                tryVerify(function(){first=list.itemAtIndex(0);second=list.itemAtIndex(1);third=list.itemAtIndex(2);return !!first&&!!second&&!!third})
+                compare(findChild(first,"activitySectionTitle").text,"Pending activity · 2")
+                verify(findChild(first,"activityNeedsAttention").visible)
+                verify(!findChild(first,"activityCheckStatus").visible)
+                verify(findChild(second,"activityCheckStatus").visible)
+                verify(!findChild(second,"activityInvestigateButton").visible)
+                verify(findChild(third,"activitySectionDivider").visible)
+                compare(findChild(third,"activitySectionTitle").text,"Recent activity")
+                compare(findChild(first,"activityRecordPanel").border.width,1)
+                compare(findChild(second,"activityRecordPanel").border.width,1)
+                compare(findChild(third,"activityRecordPanel").border.width,0)
+                var investigate=findChild(first,"activityInvestigateButton")
+                verify(investigate.visible)
+                investigate.clicked()
+                verify(findChild(first,"activityInvestigationDetails").visible)
+                verify(findChild(first,"activityInvestigationDetails").text.indexOf("possible hash")>=0)
+                verify(findChild(first,"activityInvestigationDetails").text.indexOf("Do not retry or resend")>=0)
+                compare(fakeBackend.polledRequest,"")
+                compare(view.unresolvedActivityCount,2)
+                investigate.clicked()
+                verify(!findChild(first,"activityInvestigationDetails").visible)
+                compare(view.unresolvedActivityCount,2)
+                compare(view.visibleActivityEntries[0].outcome,"indeterminate")
+            } finally {fakeBackend.walletTransactionsJson="[]"}
+        }
+
         function test_receiptOutcomeDisplaysFeeWithoutClaimingFinality() {
             var h="ab".repeat(32)
             var entry=activityEntry(1,"applied",h,false)

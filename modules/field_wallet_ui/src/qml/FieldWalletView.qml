@@ -2229,6 +2229,23 @@ Rectangle {
     function activityUnresolved(entry) {
         return ["pending","executing","submitted","included","indeterminate"].indexOf(entry.outcome)>=0
     }
+    // A missing hash is not evidence that a request failed or was never sent.
+    // Prepared drafts and active execution without a hash are normal; only
+    // uncertain/submitted/included records with missing evidence need attention.
+    function activityNeedsAttention(entry) {
+        return !!entry && ["indeterminate","submitted","included"].indexOf(entry.outcome) >= 0
+            && !isTxHash(entry.txHash)
+    }
+    readonly property int activityAttentionCount: visibleActivityEntries.filter(activityNeedsAttention).length
+    function activityInvestigationText(entry) {
+        if (!activityNeedsAttention(entry)) return ""
+        var evidence = entry.initialFeeCheckUnverified === true
+            ? "The initial fee check could not be verified."
+            : "Field has no verified transaction hash for this request."
+        if (isTxHash(entry.unverifiedTxHash))
+            evidence += " A possible hash was recorded, but it is not verified."
+        return evidence + " Field cannot check a receipt without a verified hash. The request remains unresolved. Do not retry or resend."
+    }
     function activityHasReceiptBlock(entry) {
         return /^[1-9][0-9]{0,19}$/.test(String(entry.receiptBlock||""))
     }
@@ -5470,9 +5487,9 @@ Rectangle {
                         Layout.preferredHeight: pendingProgramColumn.implicitHeight + 18
                         visible: root.pendingDashboardSubmission && !root.privacyMode
                         radius: 10
-                        color: fieldTheme.surfaceTranslucent
+                        color: Qt.rgba(root.cyan.r, root.cyan.g, root.cyan.b, 0.07)
                         border.width: 1
-                        border.color: root.line
+                        border.color: Qt.rgba(root.cyan.r, root.cyan.g, root.cyan.b, 0.46)
                         RowLayout {
                             anchors.fill: parent
                             anchors.margins: 9
@@ -5565,24 +5582,45 @@ Rectangle {
                             required property var modelData
                             required property int index
                             width: Math.max(0, activityList.width - 12)
-                            spacing: 8
+                            id: activityEntryDelegate
+                            readonly property bool unresolved: root.activityUnresolved(modelData)
+                            readonly property bool needsAttention: root.activityNeedsAttention(modelData)
+                            property bool investigateOpen: false
+                            onModelDataChanged: investigateOpen = false
+                            onNeedsAttentionChanged: if (!needsAttention) investigateOpen = false
+                            onVisibleChanged: if (!visible) investigateOpen = false
+                            spacing: 6
+                            Rectangle {
+                                objectName: "activitySectionDivider"
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: 1
+                                visible: root.unresolvedActivityCount > 0 && index === root.unresolvedActivityCount
+                                color: root.line
+                            }
                             Text {
                                 objectName: "activitySectionTitle"
                                 Layout.fillWidth: true
                                 visible: root.unresolvedActivityCount > 0 &&
                                     (index === 0 || index === root.unresolvedActivityCount)
-                                text: index === 0 ? "Pending activity" : "Recent activity"
-                                color: root.primary
+                                text: index === 0 ? "Pending activity · " + root.unresolvedActivityCount : "Recent activity"
+                                color: index === 0 ? root.cyan : root.primary
                                 font.pixelSize: 13
                                 font.weight: Font.DemiBold
                             }
-                            RowLayout {
+                            Rectangle {
+                                objectName: "activityRecordPanel"
                                 Layout.fillWidth: true
-                                spacing: 8
+                                Layout.preferredHeight: activityRowContent.implicitHeight + 12
+                                radius: 8
+                                color: activityEntryDelegate.needsAttention ? fieldTheme.warningSoft
+                                    : activityEntryDelegate.unresolved ? Qt.rgba(root.cyan.r, root.cyan.g, root.cyan.b, 0.07) : "transparent"
+                                border.width: activityEntryDelegate.unresolved ? 1 : 0
+                                border.color: activityEntryDelegate.needsAttention ? fieldTheme.warning
+                                    : Qt.rgba(root.cyan.r, root.cyan.g, root.cyan.b, 0.36)
                             ColumnLayout {
-                                Layout.fillWidth: true
-                                Layout.minimumWidth: 0
-                                Layout.preferredWidth: 0
+                                id: activityRowContent
+                                anchors.fill: parent
+                                anchors.margins: 6
                                 spacing: 2
 
                                 RowLayout {
@@ -5635,44 +5673,74 @@ Rectangle {
                                         topic: "receipts"
                                         visible: modelData.outcome === "included" && !root.privacyMode
                                     }
-                            FieldActionButton {
-                                id: activityCheckButton
-                                objectName: "activityCheckStatus"
-                                visible: modelData.pollable
-                                readonly property bool checking: !!root.backend && root.backend.walletPollBusy
-                                    && root.checkingActivityRequestId === String(modelData.requestId)
-                                Layout.preferredWidth: 105
-                                Layout.preferredHeight: 26
-                                Layout.alignment: Qt.AlignRight
-                                text: checking ? "Checking…" : "Check status"
-                                enabled: !!root.backend && !root.backend.walletPollBusy
-                                    && root.walletState === "open" && !root.privacyMode
-                                Accessible.name: "Check transaction status"
-                                Accessible.description: checking ? "Checking this transaction" : "Read the sequencer execution receipt"
-                                contentItem: Item {
-                                  Row {
-                                    spacing: 4
-                                    anchors.centerIn: parent
-                                    FieldBusyIndicator {
-                                        objectName: "activityCheckSpinner"
-                                        width: 14; height: 14; padding: 0
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        running: activityCheckButton.checking
-                                        visible: running
+                                    FieldActionButton {
+                                        id: activityCheckButton
+                                        objectName: "activityCheckStatus"
+                                        visible: modelData.pollable && root.isTxHash(modelData.txHash)
+                                        readonly property bool checking: !!root.backend && root.backend.walletPollBusy
+                                            && root.checkingActivityRequestId === String(modelData.requestId)
+                                        Layout.preferredWidth: 105
+                                        Layout.preferredHeight: 26
+                                        Layout.alignment: Qt.AlignRight
+                                        text: checking ? "Checking…" : "Check status"
+                                        enabled: !!root.backend && !root.backend.walletPollBusy
+                                            && root.walletState === "open" && !root.privacyMode
+                                        Accessible.name: "Check transaction status"
+                                        Accessible.description: checking ? "Checking this transaction" : "Read the sequencer execution receipt"
+                                        contentItem: Item {
+                                          Row {
+                                            spacing: 4
+                                            anchors.centerIn: parent
+                                            FieldBusyIndicator {
+                                                objectName: "activityCheckSpinner"
+                                                width: 14; height: 14; padding: 0
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                running: activityCheckButton.checking
+                                                visible: running
+                                            }
+                                            Text {
+                                                text: activityCheckButton.text
+                                                color: activityCheckButton.enabled || activityCheckButton.checking ? root.cyan : root.secondary
+                                                font.pixelSize: 11
+                                                anchors.verticalCenter: parent.verticalCenter
+                                            }
+                                          }
+                                        }
+                                        onClicked: {
+                                            root.checkingActivityRequestId = String(modelData.requestId)
+                                            root.backend.pollWalletTransaction(Number(modelData.requestId))
+                                        }
                                     }
-                                    Text {
-                                        text: activityCheckButton.text
-                                        color: activityCheckButton.enabled || activityCheckButton.checking ? root.cyan : root.secondary
-                                        font.pixelSize: 11
-                                        anchors.verticalCenter: parent.verticalCenter
+                                    FieldActionButton {
+                                        objectName: "activityInvestigateButton"
+                                        visible: activityEntryDelegate.needsAttention && !root.privacyMode
+                                        enabled: visible && root.walletState === "open"
+                                        Layout.preferredWidth: 105
+                                        Layout.preferredHeight: 26
+                                        Layout.alignment: Qt.AlignRight
+                                        text: activityEntryDelegate.investigateOpen ? "Hide details" : "Investigate"
+                                        onClicked: activityEntryDelegate.investigateOpen = !activityEntryDelegate.investigateOpen
                                     }
-                                  }
                                 }
-                                onClicked: {
-                                    root.checkingActivityRequestId = String(modelData.requestId)
-                                    root.backend.pollWalletTransaction(Number(modelData.requestId))
+                                Text {
+                                    objectName: "activityNeedsAttention"
+                                    Layout.fillWidth: true
+                                    visible: activityEntryDelegate.needsAttention
+                                    text: "Needs attention · unresolved"
+                                    color: fieldTheme.warning
+                                    font.pixelSize: 10
+                                    font.weight: Font.DemiBold
+                                    wrapMode: Text.Wrap
                                 }
-                            }
+                                Text {
+                                    objectName: "activityInvestigationDetails"
+                                    Layout.fillWidth: true
+                                    visible: activityEntryDelegate.needsAttention && activityEntryDelegate.investigateOpen && !root.privacyMode
+                                    text: visible ? root.activityInvestigationText(modelData) : ""
+                                    color: root.secondary
+                                    font.pixelSize: 11
+                                    wrapMode: Text.WordWrap
+                                    textFormat: Text.PlainText
                                 }
                                 Text {
                                     objectName: "activityCounterparty"
