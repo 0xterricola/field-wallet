@@ -1,0 +1,61 @@
+# DRAFT: manual-only environment qualification, NOT a release check.
+# Place on a separate reviewed branch, not the currently-running PR.
+workflows:
+  field-macos-preflight:
+    name: Field ARM64 Nix preflight (not release acceptance)
+    instance_type: mac_mini_m2
+    max_build_duration: 30
+    environment:
+      xcode: "16.4"
+    scripts:
+      - name: Check ARM64 and prepare pinned Nix
+        script: |
+          #!/bin/bash
+          set -euo pipefail
+          umask 077
+          test "$(uname -m)" = arm64
+          sw_vers
+          df -h "$HOME"
+          sudo -n true
+          command -v jq
+          command -v python3
+          workspace="$(mktemp -d /tmp/field-preflight.XXXXXX)"
+          trap 'rm -rf -- "$workspace"' EXIT
+          installer="$workspace/install-nix.sh"
+          curl -fsSL --retry 3 --max-time 60 \
+            https://raw.githubusercontent.com/cachix/install-nix-action/0b0e072294b088b73964f1d72dfdac0951439dbd/install-nix.sh \
+            -o "$installer"
+          printf '%s  %s\n' \
+            1ea8866baf0eef68f981d7cce17f2c7a6e84600ead06b8d3394c6b66b8824d5c "$installer" | shasum -a 256 -c -
+          if ! command -v nix >/dev/null; then
+            # Use the project's already-pinned installer with no GitHub token.
+            touch "$workspace/github-env" "$workspace/github-path"
+            env -u GITHUB_TOKEN -u INPUT_GITHUB_ACCESS_TOKEN \
+              GITHUB_ENV="$workspace/github-env" GITHUB_PATH="$workspace/github-path" \
+              RUNNER_TEMP="$workspace" INPUT_ENABLE_KVM=false INPUT_INSTALL_OPTIONS="" \
+              INPUT_EXTRA_NIX_CONFIG="" INPUT_SET_AS_TRUSTED_USER=true \
+              bash "$installer"
+          fi
+          export PATH="/nix/var/nix/profiles/default/bin:$HOME/.nix-profile/bin:$PATH"
+          nix --version
+          nix --extra-experimental-features 'nix-command flakes' store ping
+          # Evaluate the previously reviewed runtime source, not the draft branch.
+          pin=8ee67e6560daf6be7681198ee463b8d09c1570c8
+          git -c credential.helper= clone --quiet --filter=blob:none --no-checkout \
+            https://github.com/0xterricola/field-wallet.git "$workspace/source"
+          cd "$workspace/source"
+          git checkout --quiet --detach "$pin"
+          test "$(git rev-parse HEAD)" = "$pin"
+          test -z "$(git status --porcelain)"
+          printf 'Reviewed source %s\n' "$pin"
+          for output in \
+            'modules/field_wallet#lgx-portable' \
+            'modules/field_wallet_ui#lgx-portable' \
+            'modules/field_wallet_ui#cli'; do
+            nix --extra-experimental-features 'nix-command flakes' eval \
+              --no-update-lock-file --no-write-lock-file --accept-flake-config --raw \
+              "path:$PWD?dir=$output.drvPath"
+            printf '\n'
+          done
+          test -z "$(git status --porcelain)"
+          echo "PASS: ARM64 Nix preflight and derivation evaluation only; no build or release acceptance."
