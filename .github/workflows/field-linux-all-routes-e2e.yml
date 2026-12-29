@@ -63,6 +63,17 @@ jobs:
           test "$(nix-instantiate --eval --strict modules/field_wallet/quote/tests/literal-marker.nix)" = true
           PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts/e2e/tests -v
 
+      - name: Verify catalog platform discovery (no build)
+        # Match the pinned official release action's cross-system attribute probe.
+        # Discovering a target must not evaluate another platform's native derivation.
+        run: |
+          set -euo pipefail
+          cd modules/field_wallet
+          exposed=$(nix eval --accept-flake-config --json --impure '.#packages' --apply \
+            'p: builtins.filter (s: builtins.hasAttr s p && (builtins.tryEval ((builtins.getAttr s p) ? "lgx-portable")).value) [ "x86_64-linux" "aarch64-linux" "aarch64-darwin" "x86_64-windows" ]')
+          echo "$exposed"
+          jq -e 'index("x86_64-linux") != null and index("aarch64-darwin") != null' <<<"$exposed" >/dev/null
+
       - name: Build and run every native route
         run: bash ci/linux-all-routes-e2e.sh "$RUNNER_TEMP/build" "$RUNNER_TEMP/out"
 

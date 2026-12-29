@@ -71,6 +71,15 @@ class DevnetExclusionTests(unittest.TestCase):
                          ["logos-module-builder", "nix-bundle-lgx", "lez_core"])
         self.assertIn("logos-execution-zone-module?rev=6f12c2528ac9c113fbc40853dcde10f4eb12dbb2", inputs)
 
+    def test_platform_discovery_is_lazy_but_all_package_values_are_guarded(self):
+        core = read("modules/field_wallet/flake.nix")
+        guards = core.split("safetyChecks =", 1)[1].split("checkedPackages =", 1)[0]
+        self.assertEqual(len(re.findall(r"^\s*assert ", guards, re.M)), 20)
+        self.assertIn("builtins.mapAttrs (_: value: assert safetyChecks; value) checkedPackages", core)
+        workflow = read(".github/workflows/field-linux-all-routes-e2e.yml")
+        self.assertIn("Verify catalog platform discovery (no build)", workflow)
+        self.assertIn('builtins.tryEval ((builtins.getAttr s p) ? "lgx-portable")', workflow)
+
     def test_cmake_keeps_devnet_off_and_exclusive(self):
         cmake = read("modules/field_wallet/CMakeLists.txt")
         self.assertRegex(cmake, r'option\(FIELD_WALLET_LOCAL_DEVNET\s+"[^"]+"\s+OFF\)')

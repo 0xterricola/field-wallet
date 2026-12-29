@@ -161,55 +161,62 @@
           carriesAllRoutes = drv: builtins.elem localDevnetAllRoutesFlag (drv.cmakeFlags or [ ]);
           carriesFlag = drv: builtins.elem testnetSubmissionFlag (drv.cmakeFlags or [ ]);
           carriesDevnet = drv: builtins.elem localDevnetFlag (drv.cmakeFlags or [ ]);
+          # The release action probes attribute names for all supported systems on
+          # a Linux coordinator. Do not force native derivations during that probe:
+          # every actual package value still evaluates the complete original guard.
+          safetyChecks =
+            # Evaluation fails if an ordinary plugin build ever carries the flag.
+            assert !(carriesFlag pkgs.lib);
+            assert !(pkgs ? lib-portable) || !(carriesFlag pkgs.lib-portable);
+            assert carriesFlag testnetLib;
+            assert builtins.elem disableReleaseFlag
+              (testnetLib.cmakeFlags or [ ]);
+            # Only the devnet Core carries the devnet flag, never with a testnet mode.
+            assert !(carriesDevnet pkgs.lib);
+            assert !(pkgs ? lib-portable) || !(carriesDevnet pkgs.lib-portable);
+            assert !(carriesDevnet testnetLib);
+            assert carriesDevnet devnetLib;
+            assert !(carriesFlag devnetLib);
+            assert builtins.elem disableReleaseFlag (devnetLib.cmakeFlags or [ ]);
+            # The all-routes variant only on top of the devnet flag, never ordinary.
+            assert !(carriesAllRoutes pkgs.lib);
+            assert !(pkgs ? lib-portable) || !(carriesAllRoutes pkgs.lib-portable);
+            assert !(carriesAllRoutes devnetLib);
+            assert carriesDevnet devnetAllRoutesLib && carriesAllRoutes devnetAllRoutesLib;
+            assert !(carriesFlag devnetAllRoutesLib);
+            assert builtins.elem disableReleaseFlag (devnetAllRoutesLib.cmakeFlags or [ ]);
+            assert inputs.lez_core.rev == "6f12c2528ac9c113fbc40853dcde10f4eb12dbb2";
+            assert inputs.lez_core.inputs.logos-execution-zone.rev == "347821138182b9daf09b5a8472ef003d959f51b2";
+            assert !(carriesDevnet ordinaryLib) && !(carriesFlag ordinaryLib);
+            assert !(carriesDevnet ordinaryPortable) && !(carriesFlag ordinaryPortable);
+            true;
+          checkedPackages = pkgs // (if pkgs ? unit-tests then {
+            unit-tests = pkgs.unit-tests.overrideAttrs (old: { cmakeFlags = (old.cmakeFlags or []) ++ [ pinnedHeader ]; });
+          } else {}) // {
+            # Ordinary variants only; no fixture or external activation flags.
+            default = combinedWithQuote system pkgs.include ordinaryLib;
+            lib = ordinaryLib;
+            field_wallet-lib = ordinaryLib;
+            lib-portable = ordinaryPortable;
+            field_wallet-lib-portable = ordinaryPortable;
+            lgx = lgxBundlers.${system}.default ordinaryLib;
+            lgx-portable = lgxBundlers.${system}.portable ordinaryPortable;
+            install = installBundlers.${system}.dev ordinaryLib;
+            install-portable = installBundlers.${system}.portable ordinaryPortable;
+            quote-engine = quoteEngine system;
+            devnet-packaged-quote-lib = packagedDevnetLib;
+            devnet-packaged-quote-lgx-portable = lgxBundlers.${system}.portable packagedDevnetLib;
+            adapter-testnet-acceptance-lib = acceptanceLib;
+            adapter-testnet-acceptance-lgx-portable = lgxBundlers.${system}.portable acceptanceLib;
+            testnet-submission-lib = testnetLib;
+            testnet-submission-lgx-portable = lgxBundlers.${system}.portable testnetLib;
+            devnet-lib = devnetLib;
+            devnet-lgx-portable = lgxBundlers.${system}.portable devnetLib;
+            devnet-all-routes-lib = devnetAllRoutesLib;
+            devnet-all-routes-lgx-portable = lgxBundlers.${system}.portable devnetAllRoutesLib;
+          };
         in
-        # Evaluation fails if an ordinary plugin build ever carries the flag.
-        assert !(carriesFlag pkgs.lib);
-        assert !(pkgs ? lib-portable) || !(carriesFlag pkgs.lib-portable);
-        assert carriesFlag testnetLib;
-        assert builtins.elem disableReleaseFlag
-          (testnetLib.cmakeFlags or [ ]);
-        # Only the devnet Core carries the devnet flag, never with a testnet mode.
-        assert !(carriesDevnet pkgs.lib);
-        assert !(pkgs ? lib-portable) || !(carriesDevnet pkgs.lib-portable);
-        assert !(carriesDevnet testnetLib);
-        assert carriesDevnet devnetLib;
-        assert !(carriesFlag devnetLib);
-        assert builtins.elem disableReleaseFlag (devnetLib.cmakeFlags or [ ]);
-        # The all-routes variant only on top of the devnet flag, never ordinary.
-        assert !(carriesAllRoutes pkgs.lib);
-        assert !(pkgs ? lib-portable) || !(carriesAllRoutes pkgs.lib-portable);
-        assert !(carriesAllRoutes devnetLib);
-        assert carriesDevnet devnetAllRoutesLib && carriesAllRoutes devnetAllRoutesLib;
-        assert !(carriesFlag devnetAllRoutesLib);
-        assert builtins.elem disableReleaseFlag (devnetAllRoutesLib.cmakeFlags or [ ]);
-        assert inputs.lez_core.rev == "6f12c2528ac9c113fbc40853dcde10f4eb12dbb2";
-        assert inputs.lez_core.inputs.logos-execution-zone.rev == "347821138182b9daf09b5a8472ef003d959f51b2";
-        assert !(carriesDevnet ordinaryLib) && !(carriesFlag ordinaryLib);
-        assert !(carriesDevnet ordinaryPortable) && !(carriesFlag ordinaryPortable);
-        pkgs // (if pkgs ? unit-tests then {
-          unit-tests = pkgs.unit-tests.overrideAttrs (old: { cmakeFlags = (old.cmakeFlags or []) ++ [ pinnedHeader ]; });
-        } else {}) // {
-          # Ordinary variants only; no fixture or external activation flags.
-          default = combinedWithQuote system pkgs.include ordinaryLib;
-          lib = ordinaryLib;
-          field_wallet-lib = ordinaryLib;
-          lib-portable = ordinaryPortable;
-          field_wallet-lib-portable = ordinaryPortable;
-          lgx = lgxBundlers.${system}.default ordinaryLib;
-          lgx-portable = lgxBundlers.${system}.portable ordinaryPortable;
-          install = installBundlers.${system}.dev ordinaryLib;
-          install-portable = installBundlers.${system}.portable ordinaryPortable;
-          quote-engine = quoteEngine system;
-          devnet-packaged-quote-lib = packagedDevnetLib;
-          devnet-packaged-quote-lgx-portable = lgxBundlers.${system}.portable packagedDevnetLib;
-          adapter-testnet-acceptance-lib = acceptanceLib;
-          adapter-testnet-acceptance-lgx-portable = lgxBundlers.${system}.portable acceptanceLib;
-          testnet-submission-lib = testnetLib;
-          testnet-submission-lgx-portable = lgxBundlers.${system}.portable testnetLib;
-          devnet-lib = devnetLib;
-          devnet-lgx-portable = lgxBundlers.${system}.portable devnetLib;
-          devnet-all-routes-lib = devnetAllRoutesLib;
-          devnet-all-routes-lgx-portable = lgxBundlers.${system}.portable devnetAllRoutesLib;
-        }) module.packages;
+        builtins.mapAttrs (_: value: assert safetyChecks; value) checkedPackages
+      ) module.packages;
     };
 }
