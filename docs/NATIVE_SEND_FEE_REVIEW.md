@@ -88,8 +88,7 @@ run. Final Basecamp, public-testnet and catalog acceptance remain separate.
   **Gas limit** as separate values; do not conflate them, and do not infer
   Gas used from inclusion alone. The standalone stock Core 0.8.1 interface
   lacking a remote receipt/used-gas lookup is a stock-Core limitation, not a
-  Field limitation. Final manual Testimonial/gas/UI acceptance is pending
-  where that evidence is not yet recorded.
+  Field limitation. Fresh Testimonial receipt and exact fee reconciliation passed live; final gas-display smoke remains separate.
 - **Unknown outcome:** use Check status on the original request in Activity.
   Never resend, and never approve an equivalent transfer to replace it;
   equivalent unresolved transfers block adoption of a duplicate.

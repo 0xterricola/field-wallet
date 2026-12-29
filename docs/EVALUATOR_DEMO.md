@@ -107,19 +107,13 @@ adoption testimonials during synthetic testing.
 
 ## Evidence and limits
 
-- The [canonical matrix](RELEASE_CAPABILITIES.md#fungible-token-acceptance-official-testnet-ordinary-basecamp) records ordinary testnet acceptance for six of seven fungible transfer journeys and supporting initialization/reception setup. Public-to-foreign-private and exact selected Inbox claim passed live; private-to-foreign-private and claim remain pending. The automated demo alone establishes none of those live outcomes.
-- Ordinary-package manual acceptance of Testimonial publication and the
-  signed compact review UI: live publication passed in guarded acceptance,
-  but that is historical evidence, not this clean-checkout demo and not a
-  user workflow. The standalone Core 0.8.1 generic interface remains blocked
+- The [canonical matrix](RELEASE_CAPABILITIES.md#fungible-token-acceptance-official-testnet-ordinary-basecamp) records ordinary testnet acceptance for all seven fungible transfer journeys and supporting initialization/reception setup at signed checkpoints. Both foreign-private sends and exact selected Inbox claims passed live. The automated demo alone establishes none of those live outcomes.
+- Ordinary-package manual acceptance of Testimonial publication and the signed compact review UI passed on 2026-12-29. This is separate from the clean-checkout demo and historical guarded acceptance. The standalone Core 0.8.1 generic interface remains blocked
   by the actor-authorization defect (`c4a403de`); Field uses its adapter.
 - Private Receive live acceptance: recorded separately from ordinary
   packages on the official testnet (2026-12-25); this disposable demo does
   not reproduce it.
 - A first credit to an unadmitted external public account (initial-key send).
-- Final manual acceptance of verified execution receipts, Gas used display
-  and the signed compact UI in ordinary packages (adapter supports verified
-  receipts and actual receipt gas when available; this demo does not record
-  that manual evidence). Full remote history and resumable restore remain
+- Final frozen-package gas-display smoke remains separate; the fresh ordinary Testimonial receipt, exact fee and compact review passed live. This demo does not reproduce that evidence. Full remote history and resumable restore remain
   unavailable.
 - Catalog publication, Linux/macOS real adoption, licensing clearance and LP-0021 adoption evidence: open gates, not demonstrated here. The official submission additionally requires a narrated walkthrough and the clean-environment demo to succeed; see [LP-0021 alignment](LP-0021_ALIGNMENT.md).

@@ -153,15 +153,13 @@ Supported calls are constrained to one owned public signer, an immutable
 registered program, a fresh registry entry with matching IDL, unsigned
 simulation and an approved fee maximum; mutable/unregistered programs and
 unsupported actor shapes cannot execute. Live Testimonial publication through
-this path passed in guarded acceptance; final manual acceptance of the
-ordinary user packages, including the signed compact review UI, is pending.
+this path passed in guarded acceptance and ordinary packages on 2026-12-29, including the signed compact review UI and verified app readback.
 Typed token proposals use `requestPublicTokenInitialization`, `requestPublicTokenTransfer`, `requestPublicTokenTransferToOwnedPrivate`, `requestPrivateTokenTransferToPublic` and `requestPrivateTokenTransferToOwnedPrivate`. These queue requests only; the wallet validates permissions, trust, fees and explicit approval before any execution. Private initialization is wallet-only. The [token trust policy](../../docs/TOKENS.md) and final ordinary-package live acceptance apply.
 
 Transaction inclusion alone is not proof of successful execution or the
 on-chain effect. Field's adapter supports verified execution receipts and
 actual receipt gas when available, and the signed UI displays Gas used,
-Estimated gas and Gas limit separately; final manual Testimonial/gas/UI
-acceptance is pending. The examples' status text preserves this distinction.
+Estimated gas and Gas limit separately; fresh Testimonial receipt and exact fee reconciliation passed live. Final gas-display smoke remains separate. The examples' status text preserves this distinction.
 
 ### Public direct and associated token holdings
 

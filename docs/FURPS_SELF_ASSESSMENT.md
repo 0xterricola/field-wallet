@@ -18,12 +18,11 @@ not live proof. Canonical status: [RELEASE_CAPABILITIES.md](RELEASE_CAPABILITIES
   proposals on all seven native routes and program calls, four worked
   examples. Mock-tested; no third-party app yet.
 - Tokens: typed reviewed initialization and all seven public/private transfer
-  journeys, token-specific receipt and readiness verification; six ordinary-package live journeys passed at signed checkpoints. Private-to-foreign-private send/claim and final package acceptance remain pending. [Evidence matrix](RELEASE_CAPABILITIES.md#fungible-token-acceptance-official-testnet-ordinary-basecamp).
+  journeys, token-specific receipt and readiness verification; all seven ordinary-package live journeys passed at signed checkpoints, including both exact foreign-private claims. Final frozen-package acceptance remains separate. [Evidence matrix](RELEASE_CAPABILITIES.md#fungible-token-acceptance-official-testnet-ordinary-basecamp).
 - Testimonial: connect, account choice, review and publication through
   Field's adapter over unchanged official LEZ 0.4.1 (the standalone Core
   0.8.1 generic interface drops actor authorization and is not used); live
-  publication passed in guarded acceptance, ordinary-package manual
-  acceptance pending. Submission identifier embedded and checked; registry
+  publication passed in guarded acceptance and fresh ordinary packages on 2026-12-29, including verified app readback. Submission identifier embedded and checked; registry
   entry revision 2.
 - Private Receive: ordinary packages passed official-testnet acceptance
   2026-12-25 for both foreign-private routes, with the recorded
@@ -72,7 +71,7 @@ not live proof. Canonical status: [RELEASE_CAPABILITIES.md](RELEASE_CAPABILITIES
   depend on a catalog `lez_core` module. No forks.
 - Receipts/gas: adapter supports verified execution receipts and actual
   receipt gas when available; signed UI displays Gas used, Estimated gas and
-  Gas limit separately. Final manual Testimonial/gas/UI acceptance pending.
+  Gas limit separately. Fresh Testimonial receipt and fee reconciliation passed; final gas-display smoke remains separate.
 - Tests: Core unit suites, backend, QML, SDK (12 suites), CLI, Python
   harness tests; automatic Linux all-routes CI job.
 - Docs: README, Getting started, CLI, SDK examples, provider, tokens,

@@ -49,7 +49,7 @@ signed compact review UI, is pending.
    approval, with Estimated gas and Gas limit shown separately from any later Gas used.
    The user approves or rejects; approval submits once through Field's adapter path.
    A verified execution receipt, when available, provides actual receipt gas (Gas used);
-   final manual Testimonial/gas/UI acceptance is pending.
+   fresh ordinary-package Testimonial receipt and fee reconciliation passed; final gas-display smoke remains separate.
 7. `refresh_status()` reads the request's state; it never resends. Published is reported only
    after Field verifies the exact on-chain record for this request; inclusion alone is not
    proof of publication, and an unknown outcome must not be reproposed. After an app restart, reconnect

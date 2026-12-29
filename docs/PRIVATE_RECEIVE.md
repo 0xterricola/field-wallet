@@ -2,7 +2,7 @@
 
 Status: live-accepted in ordinary Basecamp packages on the official testnet
 (2026-12-25, both native foreign-private routes, earlier receipt implementation).
-The current exact-message adapter has since passed a live public-to-foreign-private fungible-token claim. Exact-message native retest and private-to-foreign-private fungible-token claim remain pending. Disposable DEV MODE
+The current exact-message adapter has since passed live fungible-token claims from both public and private foreign senders. The exact-message native retest remains pending. Disposable DEV MODE
 evidence below is labelled separately and is not live proof.
 
 Field's ordinary Basecamp release candidate uses the same Field-owned wallet
@@ -33,7 +33,7 @@ pending-receive call, so Field uses its own Rust session over the unchanged pinn
 ## Boundaries
 
 - An opened, verified, synchronized wallet and official zone are required.
-- This document's historical live evidence covers native credits. Current Field also implements a narrowly typed exact fungible-token Inbox claim on the canonical testnet token program, not arbitrary deferred programs. Public-to-foreign-private token send and exact claim passed live; private-to-foreign-private token send/claim remains pending; see [Fungible tokens](TOKENS.md).
+- This document's historical live evidence covers native credits. Current Field also implements a narrowly typed exact fungible-token Inbox claim on the canonical testnet token program, not arbitrary deferred programs. Both public-to-foreign-private and private-to-foreign-private token sends and exact claims passed live; see [Fungible tokens](TOKENS.md).
 - Listing is read-only. Quotes use the pinned unsigned public-funded receipt
   path; only explicit approval permits a submission. The receipt maximum,
   public payer, exact credit, publication commitment, position, wallet and zone remain bound.
@@ -105,5 +105,5 @@ message, then passes that message to the unchanged pinned WalletCore
 `receive_pending_message_with` API. The reviewed credit, actor, program/image
 where applicable, and public payer/fee remain bound; no arbitrary message
 execution or silent sweep is offered. Exact selection is not proof of finality:
-successful execution receipt and synchronized balance remain required. The public-to-foreign-private token journey passed live with this exact-message path; historical native live acceptance alone does not prove the current native claim path. Private-to-foreign-private token claim and exact-message native retest remain pending. No modified
+successful execution receipt and synchronized balance remain required. Both foreign-private token journeys passed live with this exact-message path; historical native live acceptance alone does not prove the current native claim path. Exact-message native retest remains pending. No modified
 upstream dependency is used.

@@ -33,7 +33,7 @@ The local build is recorded in [BUILD_RECEIPT.json](BUILD_RECEIPT.json). The sub
 (`sdk/cpp/examples/testimonial-demo`) binds this program; Field reviews its calls generically from
 the registry and, after explicit user approval, executes them through its adapter over the
 unchanged official LEZ 0.4.1 ABI (not the standalone Core 0.8.1 generic interface, which
-drops actor authorization). Ordinary-package manual acceptance is pending.
+drops actor authorization). Fresh ordinary-package publication and verified app readback passed on 2026-12-29.
 
 ## Read-only verification
 

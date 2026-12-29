@@ -22,7 +22,7 @@ still requires final package/GUI acceptance and the catalog release process.
   rejected as an unknown outcome).
 - **CLI:** reviewed sends on every route (`--to-keys`,
   `--accept-max-charge`, `--accept-reserve`).
-- **Tokens:** ordinary Send/Receive, reviewed fungible holding initialization and transfers, public associated/direct holdings, private one-token holding and token-specific receive request. Six of seven journeys passed in ordinary testnet packages, including public-to-foreign-private and its exact token Inbox claim. The private-to-foreign-private journey and claim remain live pending. Canonical testnet mutable-program and linkability disclosures remain explicit.
+- **Tokens:** ordinary Send/Receive, reviewed fungible holding initialization and transfers, public associated/direct holdings, private one-token holding and token-specific receive request. All seven journeys passed in ordinary testnet packages at signed checkpoints, including both foreign-private deliveries and their exact token Inbox claims. Canonical testnet mutable-program and linkability disclosures remain explicit.
 - **Private Receive:** wallet-only Inbox claim through Field's adapter;
   ordinary packages passed official-testnet acceptance 2026-12-25 for both
   native foreign-private routes on the earlier position-only receipt path.
@@ -31,8 +31,7 @@ still requires final package/GUI acceptance and the catalog release process.
 - **Program calls:** reviewed generic public calls execute through Field's
   adapter over unchanged official LEZ 0.4.1; the standalone Core 0.8.1
   generic interface stays closed. Live Testimonial publication passed in
-  guarded acceptance; ordinary-package manual acceptance, including the
-  signed compact review UI, is pending.
+  guarded acceptance and ordinary packages on 2026-12-29, including the signed compact review UI and verified app readback.
 - **CI:** an automatic Linux job runs every native route through Field on a
   disposable standalone sequencer.
 
@@ -55,12 +54,11 @@ still requires final package/GUI acceptance and the catalog release process.
   use the network quote plus a configurable buffer (10% default); private
   fees remain reserves, not enforceable maximums. Generic program quotes
   remain unavailable on stock Core. See [fee review](NATIVE_SEND_FEE_REVIEW.md).
-- Final token acceptance still requires private-to-foreign-private send and its separate exact recipient claim. Ordinary-package evidence covers initialization, link preparation and six of seven transfer journeys; see the [canonical matrix](RELEASE_CAPABILITIES.md#fungible-token-acceptance-official-testnet-ordinary-basecamp). First credit to an unadmitted
+- Ordinary-package evidence covers initialization, link preparation and all seven transfer journeys; final frozen-package and catalog qualification remain separate; see the [canonical matrix](RELEASE_CAPABILITIES.md#fungible-token-acceptance-official-testnet-ordinary-basecamp). First credit to an unadmitted
   external account through Field and resumable restore need upstream changes
   (`docs/OFFICIAL_CORE_BLOCKERS.md`). Verified execution receipts and actual
   receipt gas are adapter-supported when available, with Gas used, Estimated
-  gas and Gas limit displayed separately in the signed UI; final manual
-  Testimonial/gas/UI acceptance is pending. Catalog
+  gas and Gas limit displayed separately in the signed UI; fresh Testimonial receipt and fee reconciliation passed; final gas-display smoke remains separate. Catalog
   publication, licensing clearance and adoption evidence remain open.
 
 ## Correction

@@ -1,4 +1,4 @@
-# Field-owned LEZ adapter (pre-release; ordinary-package manual acceptance pending)
+# Field-owned LEZ adapter (pre-release; ordinary-package Testimonial publication passed)
 
 ## Why
 
@@ -15,8 +15,7 @@ Official LEZ Core 0.8.1 at `6f12c2528ac9c113fbc40853dcde10f4eb12dbb2` drops the 
 - Inclusion alone is not proof of a program effect. The adapter supports
   verified execution receipts and actual receipt gas when available for known
   local transactions; the signed UI displays Gas used, Estimated gas and Gas
-  limit separately. Final manual Testimonial/gas/UI acceptance is pending
-  where that evidence is not yet recorded. The stock Core interface's lack of
+  limit separately. Fresh Testimonial receipt and fee reconciliation passed; final gas-display smoke remains separate. The stock Core interface's lack of
   a remote receipt lookup does not remove this Field capability. App status exposes only the authorized request's bounded public root actor readback. Testimonial compares exact canonical V2 record bytes, zone, program and signer before displaying Published. The wallet remains app-neutral.
 
 ## Offline migration (manual; no automatic moves)
@@ -43,15 +42,13 @@ same key. [Basecamp security](BASECAMP_SECURITY.md) explains this distinction
 and the limitations of signed-package versus runtime identity and launch-only
 policies.
 
-## Evidence status (2026-12-26)
+## Evidence status (2026-12-29)
 
 Guarded/monitored acceptance below is historical evidence only. It is not a
 user workflow and must not be presented as required activation: ordinary
 packages install and run in stock Basecamp with no activation monitor,
 operator service, environment opt-in or special launch flag (see
-[USER_RELEASE_CONTRACT.md](USER_RELEASE_CONTRACT.md)). Final manual acceptance
-of the full ordinary-package publication flow, including the compact review UI,
-is pending. Ordinary scoped public connection approval has been observed. Disposable DEV MODE evidence is labelled as such
+[USER_RELEASE_CONTRACT.md](USER_RELEASE_CONTRACT.md)). Ordinary scoped public connection approval has been observed. Fresh ordinary-package Testimonial publication passed on 2026-12-29 at signed checkpoint `cc9a7e3`: exact decoded review, one submission in Pending Activity, successful independently checked sequencer receipt at block 34289, and verified app readback of the approved entry. Estimated and charged network fee were both 0.000095256 TestToken, below the reviewed maximum of 0.000154819. This is developer acceptance, not independent adoption or independent consensus finality. Disposable DEV MODE evidence is labelled as such
 and is not live proof.
 
 - All seven native routes pass full Field CLI lifecycle on a fresh disposable sequencer in DEV MODE (proof skipped); exact recipients and duplicate approvals tested, foreign-private receipts independently received. Not public-testnet proof.

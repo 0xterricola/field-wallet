@@ -207,8 +207,7 @@ An app with `transaction.propose` calls `provider_propose_public_transfer`
 with the zone it built the request for; Field records the app, wallet,
 account, zone, recipient and amount. The proposal does nothing by itself.
 
-1. The user opens it in **Requests** and chooses **Review in Send** (from the
-   requested account). Field calls `approval_adopt_provider_transfer` with the
+1. The user switches to the requested account, opens its **Requests**, and chooses **Review in Send**. A wallet-wide badge alerts to other-account requests; switching accounts never opens or approves a proposal automatically. Field calls `approval_adopt_provider_transfer` with the
    exact terms shown, and Field Core refuses any other terms; the proposal is
    linked to one new wallet Send and can never be adopted again.
 2. The Send is reviewed like any Send: for a public-funded route the user

@@ -112,8 +112,7 @@ when the wallet is ready. If it says
 **Sync failed** or **out of date**, the balance may be wrong; Field refuses private sends until the
 private state is current.
 
-**Save for later** keeps a reviewed request; **Requests** on the dashboard lists saved requests
-and app requests. **Cancel request** closes one durably; it is never sent afterwards.
+**Save for later** keeps a reviewed request in **Drafts**. **Requests** on the dashboard shows app proposals for the selected account, with a wallet-wide notification for other accounts. Switch to the named account and open Requests there to review. **Cancel request** closes a draft durably; it is never sent afterwards.
 
 ### Fungible tokens in the same wallet
 
@@ -127,7 +126,7 @@ each private account can permanently initialize one token definition; create a
 separate private account for a different private token. Use **Send** to transfer
 and **Receive** for the actual holding address or private token receive request.
 See [Fungible tokens](TOKENS.md) for fees, verification and receiving restrictions.
-Six of seven transfer journeys passed in ordinary testnet packages, including a public-to-foreign-private transfer and exact Inbox claim. The private-to-foreign-private sender/claim flow remains live pending. See the [acceptance matrix](RELEASE_CAPABILITIES.md#fungible-token-acceptance-official-testnet-ordinary-basecamp). For a foreign private token recipient, use the token-specific Receive request, not only the native payment receive keys. The recipient reviews its exact token Inbox claim separately.
+All seven transfer journeys passed in ordinary testnet packages at signed checkpoints, including both foreign-private transfers and exact Inbox claims. See the [acceptance matrix](RELEASE_CAPABILITIES.md#fungible-token-acceptance-official-testnet-ordinary-basecamp). For a foreign private token recipient, use the token-specific Receive request, not only the native payment receive keys. The recipient reviews its exact token Inbox claim separately.
 
 ## Quest 5 · Connect the Testimonial app and publish a post
 
@@ -135,9 +134,7 @@ The Testimonial app (`0.2.0`) targets the Testimonial V2 program, deployed and r
 LEZ testnet (registry entry revision 2). After catalog publication, install Testimonial from the same verified Terricola catalog. Local acceptance files are only for the unpublished candidate.
 Publishing does not use the standalone official Core 0.8.1 generic interface, which drops
 actor authorization; Field reviews the exact call and executes it through its adapter over
-the unchanged official LEZ 0.4.1 WalletCore APIs. Live publication has passed in guarded acceptance;
-final manual acceptance of the ordinary user packages is still pending, so treat this quest
-as release-candidate instructions, not a published-release claim.
+the unchanged official LEZ 0.4.1 WalletCore APIs. Live publication has passed in guarded acceptance and ordinary packages on 2026-12-29. Treat this quest as release-candidate instructions, not a published-release claim.
 
 1. After the catalog is published and verified, install **Testimonial** through
    the same Package Manager catalog and verify the Field Wallet Release signer.
@@ -203,7 +200,7 @@ Each of these is closed in Field, which says why. Details:
 
 | Feature | Why it is unavailable |
 |---|---|
-| Publishing through the standalone Core 0.8.1 generic interface | Core 0.8.1 drops the signer's authorization on generic public transactions (`c4a403de` not included). Field's reviewed adapter path is used instead; ordinary-package manual acceptance is pending. |
+| Publishing through the standalone Core 0.8.1 generic interface | Core 0.8.1 drops the signer's authorization on generic public transactions (`c4a403de` not included). Field's reviewed adapter path is used instead; ordinary-package Testimonial publication passed on 2026-12-29. |
 | Foreign-private fungible token delivery outside the exact canonical testnet program | This scoped candidate requires token-specific receive requests and explicit initialization-link and mutable async risk disclosures. See [Tokens](TOKENS.md). |
 | A first credit to a new external account | The initial-key send (LEZ PR #1199) is not exposed by the Core module. |
 | Full remote account transaction discovery | Field shows its known local requests and verified receipts. A balance can reflect a remote incoming credit without a corresponding locally recorded Activity row. |

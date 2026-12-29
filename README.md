@@ -70,7 +70,7 @@ signer; verify them against the final publication before installing.
 - **Apps:** apps connect with least-privilege, wallet- and zone-bound scopes. Private accounts
   need a separate approval. App transfer proposals are reviewed in Send and approved once;
   apps never sign or submit ([provider](docs/PROVIDER.md), [SDK](sdk/cpp/README.md)).
-- **Tokens:** tracked fungible holdings, public associated/direct holdings and private token-specific receiving. Six of seven transfer journeys passed in ordinary-package testnet walkthroughs, including a public-to-foreign-private transfer and its exact Inbox claim. Private-to-foreign-private transfer and claim remain pending. [Token trust and limits](docs/TOKENS.md).
+- **Tokens:** tracked fungible holdings, public associated/direct holdings and private token-specific receiving. All seven transfer journeys passed in ordinary-package testnet walkthroughs at signed checkpoints, including both foreign-private sends and exact recipient Inbox claims. [Token trust and limits](docs/TOKENS.md).
 - **CLI:** `field-wallet-cli` sends on every route, with the same reviews
   ([CLI](docs/CLI.md)).
 
@@ -89,13 +89,11 @@ actor-authorized program calls (`c4a403de` is not in 0.8.1). Field keeps that
 route closed and uses its own adapter over unchanged official LEZ 0.4.1 for
 reviewed generic public calls. Open items, kept explicit
 ([details](docs/OFFICIAL_CORE_BLOCKERS.md)):
-- final ordinary-package token acceptance: six of seven journeys passed at earlier signed checkpoints, private-to-foreign-private and its exact Inbox claim remain pending; token initialization and receive-link preparation have earlier live evidence ([matrix](docs/RELEASE_CAPABILITIES.md#fungible-token-acceptance-official-testnet-ordinary-basecamp));
-- Testimonial V2 publication: live publication passed through the adapter in
-  guarded acceptance; final manual acceptance of the ordinary user packages,
-  including the signed compact review UI, is pending
+- ordinary-package token journey acceptance: all seven passed at signed checkpoints, including both foreign-private sends and exact Inbox claims; final frozen package, CI and catalog qualification remain separate; token initialization and receive-link preparation also have live evidence ([matrix](docs/RELEASE_CAPABILITIES.md#fungible-token-acceptance-official-testnet-ordinary-basecamp));
+- Testimonial V2 publication: live publication and exact app readback passed through the adapter in ordinary packages on 2026-12-29, including the signed compact review UI
   ([design and remaining work](docs/FIELD_LEZ_ADAPTER_DESIGN.md));
 - a first credit to an external public account that is not yet on chain (initial-key send);
-- discovery of full remote transaction history and adaptive or resumable restore. Known local transactions support verified read-only sequencer execution receipts and actual receipt gas through the Field adapter when available; the signed UI displays Gas used, Estimated gas and Gas limit separately. Final manual Testimonial/gas/UI acceptance is pending.
+- discovery of full remote transaction history and adaptive or resumable restore. Known local transactions support verified read-only sequencer execution receipts and actual receipt gas through the Field adapter when available; the signed UI displays Gas used, Estimated gas and Gas limit separately. Testimonial execution receipt and fee reconciliation passed live; a complete final frozen-package gas-display smoke check remains separate.
 
 New restores scan in small block batches to stay under the sequencer's response limit. This is
 a mitigation, not resumable restore.
