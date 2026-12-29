@@ -260,12 +260,33 @@ inline bool keylessPublicForeignPreviewFailure(const TransactionRequest& q,const
         if(error==prefix+std::to_string(code))return true;
     return false;
 }catch(...){return false;}
-inline bool recoverableKeylessForeignPreview(const TransactionRequest& q){
-    return keylessPublicForeignPreview(q)&&q.status==TransactionRequestStatus::Indeterminate&&
+// Pinned WalletCore 34782113 enters send_proven for private mentions.
+// Its dry-run exits before proving/signing/sending, and the Session holds its
+// mutex while setting/resetting dry_run. Only the exact completed stock RPC
+// refusal is recognizable; interrupted, transport-unknown, generic internal,
+// malformed or hash-bearing results are deliberately not recoverable.
+inline bool privateForeignPreview(const TransactionRequest& q){
+    return q.origin==TransactionOrigin::Wallet&&q.account_kind==AccountKind::Private&&
+        q.token_route==token_review::kForeignPrivateSource&&foreignPrivateTokenRequest(q);
+}
+inline bool privateForeignPreviewRpcFailure(const TransactionRequest& q,const std::string& payload)try{
+    if(!privateForeignPreview(q))return false;
+    const auto r=nlohmann::json::parse(payload,nullptr,false);
+    return r.is_object()&&r==nlohmann::json{{"success",false},{"tx_hash",""},
+        {"is_dry_run",false},{"dry_run",nullptr},{"fee",nullptr},{"error","async token result: 8"}};
+}catch(...){return false;}
+inline bool supportsUnsignedForeignPreviewRecovery(const TransactionRequest& q){
+    return keylessPublicForeignPreview(q)||privateForeignPreview(q);
+}
+inline bool recognizableUnsignedForeignPreviewFailure(const TransactionRequest& q,const std::string& payload){
+    return keylessPublicForeignPreviewFailure(q,payload)||privateForeignPreviewRpcFailure(q,payload);
+}
+inline bool recoverableUnsignedForeignPreview(const TransactionRequest& q){
+    return supportsUnsignedForeignPreviewRecovery(q)&&q.status==TransactionRequestStatus::Indeterminate&&
         q.private_token_preview&&q.initial_fee_check_unverified&&
         !q.program_approval&&!q.private_token_approval&&!q.token_approval&&!q.foreign_token_approval&&
         !q.token_link_approval&&!q.associated_token_approval&&!q.associated_private_approval&&
-        q.program_approval_digest.empty()&&keylessPublicForeignPreviewFailure(q,q.result);
+        q.program_approval_digest.empty()&&recognizableUnsignedForeignPreviewFailure(q,q.result);
 }
 
 inline bool typedPrivateDeliveryRequest(const TransactionRequest& q) {
@@ -1398,8 +1419,8 @@ public:
     // This is the only route-specific transition into approved dispatch.
     // Caller must also prove no matching durable attempt or quarantine in
     // the current wallet's locked journal before releasing the legacy marker.
-    bool recoverKeylessForeignPreview(uint64_t id){
-        auto it=requests_.find(id);if(it==requests_.end()||!recoverableKeylessForeignPreview(it->second))return false;
+    bool recoverUnsignedForeignPreview(uint64_t id){
+        auto it=requests_.find(id);if(it==requests_.end()||!recoverableUnsignedForeignPreview(it->second))return false;
         auto& q=it->second;q.status=TransactionRequestStatus::Pending;
         q.private_token_preview=false;q.initial_fee_check_unverified=false;q.result.clear();
         return true;

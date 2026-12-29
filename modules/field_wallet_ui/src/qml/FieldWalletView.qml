@@ -16452,11 +16452,14 @@ Rectangle {
                         DialogActionButton {
                             id: verifyProgramSourceButton
                             objectName: "verifyProgramSourceButton"
-                            Layout.fillWidth: true
-                            visible: root.publicProgramApproval && (root.walletTokenApproval ? providerApprovalDialogBox.programAdvancedOpen
-                                : !root.programExecutionAvailable || providerApprovalDialogBox.programAdvancedOpen)
-                            enabled: visible && root.programVerificationPossible
-                            visualRole: !root.walletTokenApproval && !root.programExecutionAvailable ? "primary" : "secondary"
+                            readonly property bool footerStep: root.publicProgramApproval && !root.walletTokenApproval && !root.programExecutionAvailable
+                            parent: footerStep ? approvalFooter : approvalContent
+                            Layout.fillWidth: !footerStep || providerApprovalDialogBox.narrow
+                            Layout.fillHeight: footerStep
+                            Layout.preferredWidth: footerStep ? 150 : -1
+                            visible: root.publicProgramApproval && (footerStep || providerApprovalDialogBox.programAdvancedOpen)
+                            enabled: visible && root.programVerificationPossible && !root.approvalStatusUncertain
+                            visualRole: footerStep ? "primary" : "secondary"
                             text: root.programSourceVerifying ? "Checking registry…" : "Check Registry"
                             onClicked: root.requestProgramVerification()
                         }
@@ -16478,17 +16481,79 @@ Rectangle {
                             font.pixelSize: 10
                         }
 
-                        Text {
+                        ColumnLayout {
+                            id: programDecodedFields
                             objectName: "programDecodedFieldsText"
                             Layout.fillWidth: true
+                            spacing: 5
                             visible: root.publicProgramApproval && !!root.programDecoded
                                 && (!root.walletTokenApproval || providerApprovalDialogBox.programAdvancedOpen)
-                            textFormat: Text.PlainText
-                            wrapMode: Text.WrapAnywhere
-                            text: visible ? root.programDecodedText(root.programDecoded, !providerApprovalDialogBox.programAdvancedOpen) : ""
-                            color: root.primary
-                            font.family: providerApprovalDialogBox.programAdvancedOpen ? "Monospace" : ""
-                            font.pixelSize: providerApprovalDialogBox.programAdvancedOpen ? 10 : 12
+                            // The complete exact review is also available to accessibility
+                            // and the existing journey inspector; no field is hidden.
+                            readonly property string text: visible ? root.programDecodedText(root.programDecoded, !providerApprovalDialogBox.programAdvancedOpen) : ""
+                            Accessible.name: text
+                            Text {
+                                objectName: "programDecodedAction"
+                                Layout.fillWidth: true
+                                visible: !providerApprovalDialogBox.programAdvancedOpen
+                                text: root.programDecoded ? "Action · " + root.programDecoded.message : ""
+                                textFormat: Text.PlainText
+                                horizontalAlignment: Text.AlignLeft
+                                wrapMode: Text.Wrap
+                                color: root.primary
+                                font.family: Qt.application.font.family
+                                font.pixelSize: 12
+                                font.weight: Font.DemiBold
+                            }
+                            Repeater {
+                                model: programDecodedFields.visible && !providerApprovalDialogBox.programAdvancedOpen && root.programDecoded ? root.programDecoded.fields : []
+                                RowLayout {
+                                    required property var modelData
+                                    required property int index
+                                    Layout.fillWidth: true
+                                    spacing: 10
+                                    Text {
+                                        Layout.preferredWidth: 106
+                                        Layout.minimumWidth: 66
+                                        Layout.maximumWidth: 106
+                                        Layout.alignment: Qt.AlignTop
+                                        text: modelData.path.replace(/_/g, " ") + (modelData.escaped ? " [escaped]" : "")
+                                        textFormat: Text.PlainText
+                                        horizontalAlignment: Text.AlignLeft
+                                        wrapMode: Text.Wrap
+                                        color: root.secondary
+                                        font.family: Qt.application.font.family
+                                        font.pixelSize: 11
+                                    }
+                                    Text {
+                                        objectName: "programDecodedValue_" + index
+                                        Layout.fillWidth: true
+                                        Layout.minimumWidth: 0
+                                        Layout.alignment: Qt.AlignTop
+                                        text: modelData.value
+                                        textFormat: Text.PlainText
+                                        horizontalAlignment: Text.AlignLeft
+                                        wrapMode: Text.Wrap
+                                        color: root.primary
+                                        font.family: /^[0-9a-fA-F]{24,}$/.test(text) ? "Menlo" : Qt.application.font.family
+                                        font.pixelSize: 12
+                                        font.letterSpacing: 0
+                                        font.wordSpacing: 0
+                                    }
+                                }
+                            }
+                            Text {
+                                objectName: "programDecodedAdvancedText"
+                                Layout.fillWidth: true
+                                visible: providerApprovalDialogBox.programAdvancedOpen
+                                text: programDecodedFields.text
+                                textFormat: Text.PlainText
+                                horizontalAlignment: Text.AlignLeft
+                                wrapMode: Text.WrapAnywhere
+                                color: root.primary
+                                font.family: "Menlo"
+                                font.pixelSize: 10
+                            }
                         }
 
                         Text {
@@ -16506,6 +16571,7 @@ Rectangle {
                         }
 
                         ColumnLayout {
+                            id: genericProgramFeePanel
                             objectName: "genericProgramFeePanel"
                             Layout.fillWidth: true
                             spacing: 7
@@ -16534,12 +16600,15 @@ Rectangle {
                                 }
                             }
                             DialogActionButton {
-                                Layout.fillWidth: true
                                 objectName: "genericProgramCheckFeeButton"
-                                visualRole: !root.walletTokenApproval && !root.genericProgramFee ? "primary" : "secondary"
-                                text: root.programSourceVerifying ? "Checking fee…" : "Check fee"
-                                visible: (!root.walletTokenApproval && !root.genericProgramFee) ||
-                                    (providerApprovalDialogBox.programAdvancedOpen && (!root.walletTokenApproval || !!root.genericProgramFee))
+                                readonly property bool footerStep: root.publicProgramApproval && !root.walletTokenApproval && root.programExecutionAvailable && !root.genericProgramFee
+                                parent: footerStep ? approvalFooter : genericProgramFeePanel
+                                Layout.fillWidth: !footerStep || providerApprovalDialogBox.narrow
+                                Layout.fillHeight: footerStep
+                                Layout.preferredWidth: footerStep ? 150 : -1
+                                visualRole: footerStep ? "primary" : "secondary"
+                                text: root.programSourceVerifying ? "Checking fee…" : "Review fee"
+                                visible: footerStep || (providerApprovalDialogBox.programAdvancedOpen && root.programExecutionAvailable && (!root.walletTokenApproval || !!root.genericProgramFee))
                                 enabled: !root.programSourceVerifying && !root.approvalBusy
                                 onClicked: root.reviewProgramFee()
                             }
@@ -17085,7 +17154,7 @@ Rectangle {
                             border.width: 1
                             border.color: fieldTheme.accentBorder
                             objectName: "approvalExecuteButton"
-                            visible: !root.programExecutionAvailable && !root.walletTokenApproval
+                            visible: !root.publicProgramApproval && !root.programExecutionAvailable && !root.walletTokenApproval
 
                             // The core advertises execution availability; a current
                             // review and explicit click are independently required.
@@ -17164,7 +17233,7 @@ Rectangle {
                             objectName: "genericProgramConfirmButton"
                             Layout.preferredWidth: 150
                             Layout.fillHeight: true
-                            visible: root.programExecutionAvailable && (!root.walletTokenApproval || !!root.genericProgramFee)
+                            visible: root.programExecutionAvailable && !!root.genericProgramFee
                             visualRole: enabled ? "primary" : "secondary"
                             text: root.walletTokenInitialization ? "Confirm creation" : "Confirm and send"
                             enabled: !!root.genericProgramFee && !root.approvalBusy && !root.programSourceVerifying && !root.approvalStatusUncertain &&

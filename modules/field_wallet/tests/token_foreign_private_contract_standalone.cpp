@@ -5,9 +5,17 @@
 #include "transaction_state.h"
 #include "receipt_reconciliation.h"
 #include "token_foreign_private_scope.h"
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
 #include <cassert>
-
-int main() {
+#ifdef FIELD_ATA_EMBEDDED_TESTS
+#include <logos_test.h>
+LOGOS_TEST(foreign_private_contract_regression)
+#else
+int main()
+#endif
+{
     using namespace field;
     using namespace field::token_review;
     auto value=[](char c){return std::string(64,c);};
@@ -106,12 +114,12 @@ int main() {
             assert(!keylessPublicForeignPreviewFailure(*state.find(*requestId),inconsistent.dump()));
         }
         assert(state.markIndeterminate(*requestId,failure.dump(),true));
-        assert(!state.recoverKeylessForeignPreview(*requestId,"/wrong",request.program_zone_id));
-        assert(!state.recoverKeylessForeignPreview(*requestId,request.wallet_storage_path,"wrong"));
+        assert(!state.recoverUnsignedForeignPreview(*requestId,"/wrong",request.program_zone_id));
+        assert(!state.recoverUnsignedForeignPreview(*requestId,request.wallet_storage_path,"wrong"));
         const auto markerDir=dir/kAttemptDir;
         assert(std::filesystem::create_directory(markerDir));assert(::chmod(markerDir.c_str(),0700)==0);
         auto malformed=markerDir/"unexpected";std::ofstream(malformed)<<"invalid";
-        assert(!state.recoverKeylessForeignPreview(*requestId,request.wallet_storage_path,request.program_zone_id));
+        assert(!state.recoverUnsignedForeignPreview(*requestId,request.wallet_storage_path,request.program_zone_id));
         std::filesystem::remove(malformed);
         // A syntactically valid attempt for this request must never be healed,
         // even with the legacy preview flag. Use a separate unrelated request
@@ -122,7 +130,7 @@ int main() {
         marker.root.identity.nonce="2";
         ForeignPrivateFreshQuote exact{{marker.root.identity,10,90,200,"100","150",true,true,true,true},envelope,true,true,true,true,false,true,false};
         assert(recordAttempt(dir,marker,*digest(marker),marker,exact,true,true));
-        assert(!state.recoverKeylessForeignPreview(*requestId,request.wallet_storage_path,request.program_zone_id));
+        assert(!state.recoverUnsignedForeignPreview(*requestId,request.wallet_storage_path,request.program_zone_id));
         // This is a disposable fixture. Remove the marker to simulate a
         // separate history where only a read-only failure existed.
         std::filesystem::remove(markerDir/(*attemptName(marker)));
@@ -149,7 +157,7 @@ int main() {
         assert(!noTokenAttemptForRequest(dir,*requestId));
         std::filesystem::rename(wrongName,markerDir/(*holderName));
         TransactionState restart;restart.initialize(dir);
-        assert(restart.recoverKeylessForeignPreview(*requestId,request.wallet_storage_path,request.program_zone_id));
+        assert(restart.recoverUnsignedForeignPreview(*requestId,request.wallet_storage_path,request.program_zone_id));
         assert(restart.find(*requestId)->status==TransactionRequestStatus::Pending);
         assert(!restart.find(*requestId)->private_token_preview&&!restart.find(*requestId)->initial_fee_check_unverified);
         assert(restart.beginOwnedPrivatePreview(*requestId));
@@ -163,13 +171,13 @@ int main() {
             assert(!keylessPublicForeignPreviewFailure(*restart.find(*requestId),inconsistent.dump()));
         }
         assert(restart.markIndeterminate(*requestId,dry.dump(),true));
-        assert(std::string(restart.keylessForeignPreviewRecoveryBlocker(*requestId,request.wallet_storage_path,request.program_zone_id))=="preview_recovery_pending");
-        assert(restart.recoverKeylessForeignPreview(*requestId,request.wallet_storage_path,request.program_zone_id));
+        assert(std::string(restart.unsignedForeignPreviewRecoveryBlocker(*requestId,request.wallet_storage_path,request.program_zone_id))=="preview_recovery_pending");
+        assert(restart.recoverUnsignedForeignPreview(*requestId,request.wallet_storage_path,request.program_zone_id));
         assert(restart.beginOwnedPrivatePreview(*requestId));
         auto unexpected=failure;unexpected["tx_hash"]=value('a');
         assert(!keylessPublicForeignPreviewFailure(*restart.find(*requestId),unexpected.dump()));
         assert(restart.markIndeterminate(*requestId,unexpected.dump(),true));
-        assert(!restart.recoverKeylessForeignPreview(*requestId,request.wallet_storage_path,request.program_zone_id));
+        assert(!restart.recoverUnsignedForeignPreview(*requestId,request.wallet_storage_path,request.program_zone_id));
         std::filesystem::remove_all(dir);
     }
 
@@ -190,14 +198,14 @@ int main() {
     assert(restored->beginOwnedPrivatePreview(*req));
     auto interrupted=transactionStoreFromJsonString(transactionStoreToJsonString(*restored));
     assert(interrupted&&interrupted->markIndeterminate(*req,kRecoveredAfterRestart));
-    assert(!interrupted->recoverKeylessForeignPreview(*req));
+    assert(!interrupted->recoverUnsignedForeignPreview(*req));
     assert(!interrupted->completeOwnedPrivatePreview(*req)&&!interrupted->beginForeignPrivateExecution(*req,i,*approval));
     assert(restored->completeOwnedPrivatePreview(*req));
     assert(restored->beginOwnedPrivatePreview(*req));
     assert(restored->beginForeignPrivateExecution(*req,i,*approval));
     auto restarted=transactionStoreFromJsonString(transactionStoreToJsonString(*restored));
     assert(restarted&&restarted->markIndeterminate(*req,kRecoveredAfterRestart));
-    assert(!restarted->recoverKeylessForeignPreview(*req));
+    assert(!restarted->recoverUnsignedForeignPreview(*req));
     assert(!restarted->beginForeignPrivateExecution(*req,i,*approval));
     assert(!restarted->beginProgramExecution(*req,i.root,*approval));
     {
@@ -213,11 +221,52 @@ int main() {
         assert(!scoped.certifiedUnsignedPrivateForeign(*rid,row.wallet_storage_path,"wrong"));
         assert(scoped.beginOwnedPrivatePreview(*rid));assert(!certified());
         assert(scoped.completeOwnedPrivatePreview(*rid));assert(certified());
+        // Regression: exact private fee-only RPC refusal must restore the same
+        // unsigned draft on restart, never create or authorize another send.
+        const auto rpcFailure=nlohmann::json{{"success",false},{"tx_hash",""},{"is_dry_run",false},
+            {"dry_run",nullptr},{"fee",nullptr},{"error","async token result: 8"}};
+        assert(scoped.beginOwnedPrivatePreview(*rid));
+        assert(scoped.markIndeterminate(*rid,rpcFailure.dump(),true));
+        TransactionState resumed;resumed.initialize(dir);
+        assert(!resumed.recoverUnsignedForeignPreview(*rid,"/wrong",row.program_zone_id));
+        assert(!resumed.recoverUnsignedForeignPreview(*rid,row.wallet_storage_path,"wrong"));
+        assert(resumed.recoverUnsignedForeignPreview(*rid,row.wallet_storage_path,row.program_zone_id));
+        assert(resumed.certifiedUnsignedPrivateForeign(*rid,row.wallet_storage_path,row.program_zone_id));
+        assert(resumed.find(*rid)->result.empty());
+        const auto saved=*resumed.find(*rid);
+        assert(privateForeignPreviewRpcFailure(saved,rpcFailure.dump()));
+        for (const auto& k: {"success","tx_hash","is_dry_run","dry_run","fee","error"}) {
+            auto bad=rpcFailure;bad[k]="invalid";
+            assert(!privateForeignPreviewRpcFailure(saved,bad.dump()));
+        }
+        auto bad=rpcFailure;bad["extra"]=true;
+        assert(!privateForeignPreviewRpcFailure(saved,bad.dump()));
+        bad=rpcFailure;bad["error"]="async token result: 99";
+        assert(!privateForeignPreviewRpcFailure(saved,bad.dump()));
+        auto wrongRoute=saved;wrongRoute.token_route=kForeignPublicSource;
+        assert(!privateForeignPreviewRpcFailure(wrongRoute,rpcFailure.dump()));
+        assert(!privateForeignPreviewRpcFailure(saved,kRecoveredAfterRestart));
+        // An exact RPC result cannot unlock a request with a durable attempt.
         auto exact=p;exact.root.identity.request_id=*rid;exact.root.identity.wallet_scope_hash=sha256Hex(row.wallet_storage_path);
         ForeignPrivateFreshQuote evidence{{exact.root.identity,exact.root.height,90,exact.root.wire_bytes,exact.root.reserve_at_head,"150",true,true,true,true},
             envelope,true,true,true,true,true,true,false};
         assert(recordAttempt(dir,exact,*digest(exact),exact,evidence,true,true));
-        assert(!certified());
+        assert(!resumed.certifiedUnsignedPrivateForeign(*rid,row.wallet_storage_path,row.program_zone_id));
+        assert(resumed.beginOwnedPrivatePreview(*rid));
+        assert(resumed.markIndeterminate(*rid,rpcFailure.dump(),true));
+        assert(!resumed.recoverUnsignedForeignPreview(*rid,row.wallet_storage_path,row.program_zone_id));
+        assert(!resumed.createProgramCallReview(row).id); // unresolved duplicate is blocked
+        // Independent disposable store: hash-bearing preview never reopens.
+        char hashTemp[]="/tmp/field-private-foreign-hash-XXXXXX";assert(::mkdtemp(hashTemp));
+        const auto hashDir=std::filesystem::canonical(hashTemp);
+        auto hashRow=row;hashRow.wallet_storage_path=(hashDir/"wallet.json").string();
+        TransactionState hashState;hashState.initialize(hashDir);
+        const auto other=hashState.createProgramCallReview(hashRow).id;assert(other);
+        assert(hashState.beginOwnedPrivatePreview(*other));
+        auto unexpected=rpcFailure;unexpected["tx_hash"]=value('d');
+        assert(hashState.markIndeterminate(*other,unexpected.dump(),true));
+        assert(!hashState.recoverUnsignedForeignPreview(*other,hashRow.wallet_storage_path,hashRow.program_zone_id));
+        std::filesystem::remove_all(hashDir);
         std::filesystem::remove_all(dir); // disposable synthetic fixture only
     }
     p.native_claim_count=5; p.native_claim_amount="1"; assert(!digest(p));

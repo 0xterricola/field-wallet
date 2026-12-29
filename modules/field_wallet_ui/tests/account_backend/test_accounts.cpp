@@ -899,6 +899,12 @@ private slots:
         st.approvalListReply=account_test::encode({{"ok",true},{"requests",QJsonArray{sf}}});
         backend.refreshApprovals();st.programSourceReply=account_test::encode(sf);
         backend.verifyApprovalProgramSource("9",tokenProgram,tokenZone);
+        st.programQuoteReply=account_test::encode({{"ok",false},{"code","token_quote_private_fee_rpc_unavailable"}});
+        backend.reviewOwnedPrivateTokenFee("9",10);
+        QVERIFY(backend.approvalError().contains("Your draft is saved"));
+        QVERIFY(backend.approvalError().contains("Nothing was signed or sent"));
+        QVERIFY(!backend.approvalStatusUncertain());
+        QVERIFY(!QJsonDocument::fromJson(backend.approvalProgramVerificationJson().toUtf8()).object().contains("feeReview"));
         st.programQuoteReply=account_test::encode(fq);backend.reviewOwnedPrivateTokenFee("9",10);
         QCOMPARE(st.privateTokenReviewTimeout,180000);
         QVERIFY(QJsonDocument::fromJson(backend.approvalProgramVerificationJson().toUtf8()).object().contains("feeReview"));

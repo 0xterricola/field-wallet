@@ -41,6 +41,7 @@ logos_test(
         test_token_offline_layer.cpp
         token_associated_contract_standalone.cpp
         token_associated_private_contract_standalone.cpp
+        token_foreign_private_contract_standalone.cpp
         token_receive_verification_status_standalone.cpp
         test_owned_account.cpp
         test_public_initial_key.cpp

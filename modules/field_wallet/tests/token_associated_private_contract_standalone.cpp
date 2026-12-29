@@ -104,17 +104,17 @@ int main()
     const auto failure=nlohmann::json{{"success",false},{"tx_hash",""},{"is_dry_run",false},{"dry_run",nullptr},{"fee",nullptr},{"error","associated private token result: 8"}};
     assert(keylessPublicForeignPreviewFailure(*previewStore.find(*previewId),failure.dump()));
     assert(previewStore.markIndeterminate(*previewId,failure.dump(),true));
-    assert(previewStore.recoverKeylessForeignPreview(*previewId));
+    assert(previewStore.recoverUnsignedForeignPreview(*previewId));
     assert(previewStore.find(*previewId)->status==TransactionRequestStatus::Pending);
     assert(previewStore.beginOwnedPrivatePreview(*previewId));
     auto dry=failure;dry["success"]=true;dry["is_dry_run"]=true;dry["error"]="";
     dry["dry_run"]=nlohmann::json::object();dry["fee"]=nlohmann::json::object();
     assert(previewStore.markIndeterminate(*previewId,dry.dump(),true));
-    assert(previewStore.recoverKeylessForeignPreview(*previewId));
+    assert(previewStore.recoverUnsignedForeignPreview(*previewId));
     assert(previewStore.beginOwnedPrivatePreview(*previewId));
     assert(previewStore.beginAssociatedPrivateExecution(*previewId,foreign,*digest(foreign)));
     assert(previewStore.markIndeterminate(*previewId,failure.dump(),true));
-    assert(!previewStore.recoverKeylessForeignPreview(*previewId)); // actual execution never reset
+    assert(!previewStore.recoverUnsignedForeignPreview(*previewId)); // actual execution never reset
     // Durable no-send certificate is only for the exact unsigned Pending
     // request. Preview/actual attempt/scope mismatch cannot release it.
     char temp[]="/tmp/field-ata-confirmation-XXXXXX";assert(::mkdtemp(temp));

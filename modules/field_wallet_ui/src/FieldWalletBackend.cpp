@@ -9291,6 +9291,8 @@ void FieldWalletBackend::reviewProgramFeeImpl(QString requestText,int bufferPerc
                     setApprovalError(QStringLiteral("The network advanced during fee review. Review fee again. Nothing was signed or sent."));
                 else if(r.value("code")=="token_quote_sync_persistence_unverified")
                     setApprovalError(QStringLiteral("Wallet sync could not be saved safely. Reopen Field Wallet and sync before reviewing again. Nothing was signed or sent."));
+                else if(r.value("code")=="token_quote_private_fee_rpc_unavailable")
+                    setApprovalError(QStringLiteral("The network did not complete the fee check. Your draft is saved. Nothing was signed or sent. Review fee again when ready."));
                 else if(r.value("code")=="token_quote_fee_state_unavailable")
                     setApprovalError(QStringLiteral("Current network fee state could not be verified. Review fee again. Nothing was signed or sent."));
                 else if(r.value("code")=="ata_private_context_unverified"||r.value("code")=="associated_private_token_context_unverified")

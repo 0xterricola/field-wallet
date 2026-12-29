@@ -3370,6 +3370,7 @@ std::string FieldWalletModule::wallet_list_private_inbox(const std::string& acco
 std::string FieldWalletModule::wallet_review_private_receipt(const std::string& account_id,
     const std::string& position_decimal,const std::string& payer_id,const std::string& buffer_percent)
 {
+    if (auto refused = refuseIfNotOperational("wallet_review_private_receipt"))return *refused;
     // A receipt screen may retry only a correlated, proved not-sent review
     // with no durable barrier. Other failures require an exclusive Inbox
     // refresh/check; this is not a transaction execution result.
@@ -3378,7 +3379,6 @@ std::string FieldWalletModule::wallet_review_private_receipt(const std::string& 
             {"position",position_decimal},{"payerId",payer_id},
             {"reviewOutcome",not_sent?"not_sent":"indeterminate"}}.dump();
     };
-    if (auto refused = refuseIfNotOperational("wallet_review_private_receipt"))return *refused;
     if(!field::isTrustedApprovalCaller(logos::currentCaller()))return refusedReview("approval_not_authorized");
     field::ExclusiveOperation exclusive(transaction_state_);
     if(!exclusive.acquired())return operationInProgressRefusal("wallet_review_private_receipt");
@@ -5520,6 +5520,12 @@ bool FieldWalletModule::finishOwnedPrivatePreview(uint64_t request_id,const fiel
         return transaction_state_.completeOwnedPrivatePreview(request_id);
     if(result.attempted&&result.session_usable&&field::keylessPublicForeignPreviewFailure(*now,result.payload))
         return transaction_state_.completeOwnedPrivatePreview(request_id);
+    // For the exact private-source stock RPC refusal only, the completed
+    // dry-run plus absence of a durable attempt permits returning to Drafts.
+    if(result.attempted&&result.session_usable&&field::privateForeignPreviewRpcFailure(*now,result.payload)&&
+       now->program_approval_digest.empty()&&
+       field::token_review::noTokenAttemptForRequest(std::filesystem::path(now->wallet_storage_path).parent_path(),request_id))
+        return transaction_state_.completeOwnedPrivatePreview(request_id);
     if(!transaction_state_.markIndeterminate(request_id,result.payload,true))
         transaction_state_.quarantine(request_id,result.payload);
     return false;
@@ -5663,6 +5669,8 @@ std::string FieldWalletModule::approval_review_owned_private_token_call(uint64_t
                     if(field::token_review::retryReceiveLinkPreflight(false,certified,reply.refusal,attempt,
                             std::chrono::steady_clock::now()<deadline))continue;
                     if(!certified)return connectionRefusal("token_fee_check_unverified");
+                    if(field::privateForeignPreviewRpcFailure(*q,reply.operation.payload))
+                        return connectionRefusal("token_quote_private_fee_rpc_unavailable");
                     if(reply.operation.error==FfiOperationError_InvalidArgument&&
                        field::token_review::recipientVerificationPendingOperation(reply.operation.attempted,reply.operation.session_usable,reply.operation.payload))
                         return field::token_review::recipientVerificationPendingResponse();
@@ -7664,13 +7672,13 @@ std::string FieldWalletModule::approval_list_transaction_requests()
     const auto scope=activeWalletScope(),zone=providerGrantZone();
     if(!scope.empty()&&!zone.empty()&&wallet_open_&&!sync_incomplete_&&!zone_bound_pending_reopen_&&
        account_persistence_.read().verified&&walletRuntime().lez_core.hasWalletLock()){
-        // Reopen only a proven keyless read-only failure. Unknown preview or
+        // Reopen only a recognized unsigned preview failure. Unknown preview or
         // actual execution remains visible in Activity and blocked.
         for(const auto& q:transaction_state_.all()){
-            if(q.wallet_storage_path!=scope||q.program_zone_id!=zone||!field::recoverableKeylessForeignPreview(q))continue;
+            if(q.wallet_storage_path!=scope||q.program_zone_id!=zone||!field::recoverableUnsignedForeignPreview(q))continue;
             field::ExclusiveOperation exclusive(transaction_state_);
             if(exclusive.acquired()&&scope==activeWalletScope()&&zone==providerGrantZone())
-                transaction_state_.recoverKeylessForeignPreview(q.id,scope,zone);
+                transaction_state_.recoverUnsignedForeignPreview(q.id,scope,zone);
         }
     }
 
@@ -9946,14 +9954,14 @@ std::string FieldWalletModule::wallet_list_transactions()
         nlohmann::json summary = field::walletRequestSummary(request);
         // Redacted local explanation only: no raw result, receive request,
         // account secret or marker contents leave this trusted UI response.
-        if(summary.value("initialFeeCheckUnverified",false)&&field::keylessPublicForeignPreview(request)){
+        if(summary.value("initialFeeCheckUnverified",false)&&field::supportsUnsignedForeignPreviewRecovery(request)){
             const auto zone=providerGrantZone();
             const char* reason="preview_scope_unverified";
             if(wallet_open_&&!sync_incomplete_&&!zone_bound_pending_reopen_&&
                walletRuntime().lez_core.hasWalletLock()&&account_persistence_.read().verified){
                 field::ExclusiveOperation exclusive(transaction_state_);
                 if(exclusive.acquired()&&wallet_scope==activeWalletScope()&&zone==providerGrantZone())
-                    reason=transaction_state_.keylessForeignPreviewRecoveryBlocker(request.id,wallet_scope,zone);
+                    reason=transaction_state_.unsignedForeignPreviewRecoveryBlocker(request.id,wallet_scope,zone);
             }
             summary["previewRecoveryBlocker"]=reason;
         }
