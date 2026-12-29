@@ -9,11 +9,11 @@ What it uses and what it refuses:
 
 | | |
 |---|---|
-| Field Core | the separate `FIELD_WALLET_LOCAL_DEVNET` build (`devnet-lgx-portable`), never an ordinary package |
-| CLI | `field_wallet_ui#cli-devnet` (Apple silicon), marked `share/FIELD_WALLET_LOCAL_DEVNET` with its evaluated pins |
+| Field Core | the separate loopback all-routes build (`devnet-all-routes-lgx-portable`), never an ordinary package |
+| CLI | `field_wallet_ui#cli-devnet-all-routes` (Apple silicon), marked `share/FIELD_WALLET_LOCAL_DEVNET` with its evaluated pins |
 | Official pins | LEZ Core `6f12c2528ac9c113fbc40853dcde10f4eb12dbb2`, LEZ `347821138182b9daf09b5a8472ef003d959f51b2`, unchanged |
 | Route | Public Send only: unsigned review at your maximum, one explicit approval, no retry |
-| Refused | shielding, private routes, the signing preview, Keycard, wallet create/restore/switch, zone binding |
+| Scope | This demo exercises only Public Send; the separate all-routes harness exercises the other native routes. Wallet create/restore/switch, Keycard and zone binding are not part of the demo. |
 
 ## 1. Build from a clean checkout
 
@@ -22,7 +22,7 @@ files untouched):
 
     git clone https://github.com/0xterricola/field-wallet.git field-devnet-demo
     cd field-devnet-demo
-    nix build "path:$PWD?dir=modules/field_wallet_ui#cli-devnet" \
+    nix build "path:$PWD?dir=modules/field_wallet_ui#cli-devnet-all-routes" \
       --override-input field_wallet "path:$PWD?dir=modules/field_wallet" \
       --no-write-lock-file --no-update-lock-file --print-build-logs \
       --print-out-paths --no-link
@@ -30,6 +30,7 @@ files untouched):
 The output path is `CLI_DEVNET` below. Check it before use:
 
 - `share/FIELD_WALLET_LOCAL_DEVNET` holds `devnet` and a newline, and
+  `share/FIELD_WALLET_DEVNET_ALL_ROUTES` holds `all-routes` and a newline, and
   `share/FIELD_WALLET_DEVNET_PINS.json` holds exactly the two reviewed pins.
   Evaluation fails if the locked inputs differ from them.
 - The ordinary `#cli`, built from the same tree, contains neither file, and
@@ -122,7 +123,7 @@ Core rules are covered by `field_wallet_tests` (`test_local_devnet.cpp`) and
 `.github/workflows/field-linux-sequencer-e2e.yml` runs the same demo on
 `ubuntu-24.04`, started by hand (`workflow_dispatch`):
 
-1. It builds `field_wallet_ui#cli-devnet` for x86_64-linux.
+1. It builds `field_wallet_ui#cli-devnet-all-routes` for x86_64-linux.
 2. It builds LEZ's `sequencer_service` (`--features standalone`) and `wallet`
    CLI from official LEZ `3478211`, inside that commit's own core build
    environment.
