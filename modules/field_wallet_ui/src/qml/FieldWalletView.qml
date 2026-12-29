@@ -910,12 +910,13 @@ Rectangle {
         }
         return "Not decoded"
     }
-    function programDecodedText(decoded) {
+    function programDecodedText(decoded, compact) {
         if (!decoded) return ""
-        var lines = ["Declared inputs · " + decoded.message + " (tag " + decoded.tag + ")"]
+        var lines = [compact ? "Action · " + decoded.message : "Declared inputs · " + decoded.message + " (tag " + decoded.tag + ")"]
         for (var i = 0; i < decoded.fields.length; ++i) {
             var f = decoded.fields[i]
-            lines.push(f.path + " (" + f.type + ")" + (f.escaped ? " [escaped]" : "") + ": " + f.value)
+            lines.push(compact ? f.path.replace(/_/g, " ") + (f.escaped ? " [escaped]" : "") + " · " + f.value
+                : f.path + " (" + f.type + ")" + (f.escaped ? " [escaped]" : "") + ": " + f.value)
         }
         return lines.join("\n")
     }
@@ -9549,9 +9550,10 @@ Rectangle {
 
           Text {
               id: tokenSyncNotice
+              objectName: "tokenSyncNotice"
               Layout.fillWidth: true
               visible: root.backgroundSyncBusy && !tokenDialog.compactLoading && !tokenDialog.queuedReceiveLink && !tokenDialog.receiveLinkStage && !tokenDialog.foreignRecipientPaused
-              text: "Waiting for private state sync. Wallet operations resume when it finishes."
+              text: "Waiting for private state sync. Review is available when it finishes. Nothing is being sent."
               color: root.secondary
               wrapMode: Text.Wrap
           }
@@ -9670,7 +9672,9 @@ Rectangle {
                         : tokenDialog.requestStatus === "saving" ? "Saving request…"
                         : tokenDialog.requestStatus === "unknown" ? "Save status unknown. Check Requests before trying again."
                         : tokenDialog.requestStatus === "verification_pending" ? "Recipient verification is still in progress. Nothing has been signed or sent."
-                        : tokenDialog.requestStatus === "refused" ? tokenDialog.requestRefusalText() : ""
+                        : tokenDialog.requestStatus === "refused" ? tokenDialog.requestRefusalText()
+                        : !tokenDialog.requestStatus && tokenDialog.result && tokenDialog.result.requestCode === "operation_in_progress"
+                            ? "The wallet was busy. Nothing was sent. When synchronization finishes, review again." : ""
                 }
 
                 DialogActionButton {
@@ -10012,9 +10016,9 @@ Rectangle {
                         Layout.fillWidth: true
                         visualRole: "primary"
                         visible: tokenDialog.externalPrivateSetup
-                        enabled: visible && tokenDialog.contextValid && !tokenDialog.requestStatus && !root.backend.sendExecuteBusy
+                        enabled: visible && tokenDialog.contextValid && root.accountsLoaded && !root.backgroundSyncBusy && !tokenDialog.requestStatus && !root.backend.sendExecuteBusy
                             && root.accounts.some(function(a){return a.accountKind === "public" && a.accountId === tokenDialog.tokenLinkPayer && /^[0-9a-f]{64}$/.test(a.accountId)})
-                        text: "Review holding initialization"
+                        text: root.backgroundSyncBusy ? "Waiting for private sync…" : "Review holding initialization"
                         onClicked: root.backend.prepareTokenReceiveLink(tokenDialog.tokenLinkPayer)
                     }
                     DialogActionButton {
@@ -10395,9 +10399,9 @@ Rectangle {
                         Layout.fillWidth: true
                         visualRole: "primary"
                         visible: tokenDialog.foreignTokenDestination && tokenDialog.foreignTokenAvailable
-                        enabled: tokenDialog.contextValid && !root.privacyMode && !tokenDialog.requestStatus &&
+                        enabled: tokenDialog.contextValid && root.accountsLoaded && !root.backgroundSyncBusy && !root.privacyMode && !tokenDialog.requestStatus &&
                             tokenDialog.tokenRequestSyntax && tokenDialog.transferAmountRaw.length>0
-                        text: "Review token payment"
+                        text: root.backgroundSyncBusy ? "Waiting for private sync…" : "Review token payment"
                         onClicked: tokenDialog.prepareForeignRecipient()
                     }
                     DialogActionButton {
@@ -16201,6 +16205,14 @@ Rectangle {
                               + "\nInitialize an empty " + (root.associatedTokenApproval ? "associated " : "") + "holding. No tokens transferred or minted."
                               + "\nDefinition · " + root.shortAccount(root.base58FromAccountHex(root.activeApproval.tokenDefinition))
                               + (root.associatedApprovalTerms ? "\nToken and associated program sources matched by Field." : "")
+                            : !root.walletTokenApproval && !root.ownedPrivateTokenApproval && !root.associatedTokenApproval
+                                && !root.foreignTokenApproval && !root.programMutableToken && !providerApprovalDialogBox.programAdvancedOpen
+                                ? "Signer / fee payer · " + root.transactionAccountLabel(root.activeApproval.accountId,"public")
+                                  + "\nProgram · " + root.shortAccount(root.base58FromAccountHex(root.activeApproval.publicProgramId) || "Unavailable")
+                                  + " · " + root.compactNetworkLabel
+                                  + "\nSource · Field has not verified a rebuild"
+                                  + (root.genericProgramFee && root.genericProgramFee.effectScope === "single_public_actor_v1"
+                                      ? "\nVerified scope · Signer's program record and network fee only" : "")
                             : root.associatedTokenApproval
                                 ? "Fee payer · " + root.transactionAccountLabel(root.activeApproval.accountId,"public")
                                   + "\nNetwork · " + root.compactNetworkLabel
@@ -16337,6 +16349,10 @@ Rectangle {
                             : root.programMutableToken ? "Deployer can upgrade program; direct public transaction does not bind exact code at settlement. Token holdings could be changed by upgraded code."
                             : root.genericProgramFee && root.genericProgramFee.effectScope === "public_token_pair_v1"
                             ? "Check the definition and account addresses. The signer pays the native network fee."
+                            : root.genericProgramFee && root.genericProgramFee.effectScope === "single_public_actor_v1"
+                            ? "Program-specific effects on this record remain unverified."
+                            : !providerApprovalDialogBox.programAdvancedOpen
+                            ? "Unverified effects: this call could change assets or permissions."
                             : "This call may move assets or grant unlimited spending rights. Amounts, recipients and permissions are not verified; reject if unsure."
                     }
 
@@ -16433,6 +16449,62 @@ Rectangle {
                         }
                     }
 
+                        DialogActionButton {
+                            id: verifyProgramSourceButton
+                            objectName: "verifyProgramSourceButton"
+                            Layout.fillWidth: true
+                            visible: root.publicProgramApproval && (root.walletTokenApproval ? providerApprovalDialogBox.programAdvancedOpen
+                                : !root.programExecutionAvailable || providerApprovalDialogBox.programAdvancedOpen)
+                            enabled: visible && root.programVerificationPossible
+                            visualRole: !root.walletTokenApproval && !root.programExecutionAvailable ? "primary" : "secondary"
+                            text: root.programSourceVerifying ? "Checking registry…" : "Check Registry"
+                            onClicked: root.requestProgramVerification()
+                        }
+
+
+
+                        Text {
+                            objectName: "programDecodeStatusText"
+                            Layout.fillWidth: true
+                            visible: root.publicProgramApproval && (providerApprovalDialogBox.programAdvancedOpen
+                                || (!root.walletTokenApproval && !root.programDecoded))
+                            textFormat: Text.PlainText
+                            wrapMode: Text.WordWrap
+                            text: root.publicProgramApproval && root.programInstructionPreview ? (root.programDecoded
+                                ? root.idlDecodeStatusText({decodeStatus: "decoded"})
+                                : root.idlDecodeStatusText(root.programInstructionPreview.decodeStatus === "decoded"
+                                    ? {decodeStatus: "idl_malformed"} : root.programInstructionPreview)) : "Not decoded. Check Registry to review the instruction."
+                            color: root.secondary
+                            font.pixelSize: 10
+                        }
+
+                        Text {
+                            objectName: "programDecodedFieldsText"
+                            Layout.fillWidth: true
+                            visible: root.publicProgramApproval && !!root.programDecoded
+                                && (!root.walletTokenApproval || providerApprovalDialogBox.programAdvancedOpen)
+                            textFormat: Text.PlainText
+                            wrapMode: Text.WrapAnywhere
+                            text: visible ? root.programDecodedText(root.programDecoded, !providerApprovalDialogBox.programAdvancedOpen) : ""
+                            color: root.primary
+                            font.family: providerApprovalDialogBox.programAdvancedOpen ? "Monospace" : ""
+                            font.pixelSize: providerApprovalDialogBox.programAdvancedOpen ? 10 : 12
+                        }
+
+                        Text {
+                            objectName: "programDecodedNote"
+                            Layout.fillWidth: true
+                            visible: root.publicProgramApproval && !!root.programDecoded
+                                && (!root.walletTokenApproval || providerApprovalDialogBox.programAdvancedOpen)
+                            textFormat: Text.PlainText
+                            wrapMode: Text.WordWrap
+                            text: !providerApprovalDialogBox.programAdvancedOpen ? "Declared inputs; program-specific effects are not verified."
+                                : (root.programMutableToken ? "Decoded using Field's reference IDL." : "These inputs use labels from the registered IDL.")
+                                    + " Decoding does not authorize the call or prove its effects."
+                            color: root.secondary
+                            font.pixelSize: 9
+                        }
+
                         ColumnLayout {
                             objectName: "genericProgramFeePanel"
                             Layout.fillWidth: true
@@ -16464,6 +16536,7 @@ Rectangle {
                             DialogActionButton {
                                 Layout.fillWidth: true
                                 objectName: "genericProgramCheckFeeButton"
+                                visualRole: !root.walletTokenApproval && !root.genericProgramFee ? "primary" : "secondary"
                                 text: root.programSourceVerifying ? "Checking fee…" : "Check fee"
                                 visible: (!root.walletTokenApproval && !root.genericProgramFee) ||
                                     (providerApprovalDialogBox.programAdvancedOpen && (!root.walletTokenApproval || !!root.genericProgramFee))
@@ -16570,58 +16643,6 @@ Rectangle {
                             font.family: "Monospace"
                             font.pixelSize: 10
                         }
-
-                        Text {
-                            objectName: "programDecodeStatusText"
-                            Layout.fillWidth: true
-                            visible: root.publicProgramApproval && (!root.walletTokenApproval || providerApprovalDialogBox.programAdvancedOpen)
-                            textFormat: Text.PlainText
-                            wrapMode: Text.WordWrap
-                            text: root.publicProgramApproval && root.programInstructionPreview ? (root.programDecoded
-                                ? root.idlDecodeStatusText({decodeStatus: "decoded"})
-                                : root.idlDecodeStatusText(root.programInstructionPreview.decodeStatus === "decoded"
-                                    ? {decodeStatus: "idl_malformed"} : root.programInstructionPreview)) : "Not decoded. Check Registry to review the instruction."
-                            color: root.secondary
-                            font.pixelSize: 10
-                        }
-
-                        Text {
-                            objectName: "programDecodedFieldsText"
-                            Layout.fillWidth: true
-                            visible: root.publicProgramApproval && !!root.programDecoded
-                                && (!root.walletTokenApproval || providerApprovalDialogBox.programAdvancedOpen)
-                            textFormat: Text.PlainText
-                            wrapMode: Text.WrapAnywhere
-                            text: visible ? root.programDecodedText(root.programDecoded) : ""
-                            color: root.primary
-                            font.family: "Monospace"
-                            font.pixelSize: 10
-                        }
-
-                        Text {
-                            objectName: "programDecodedNote"
-                            Layout.fillWidth: true
-                            visible: root.publicProgramApproval && !!root.programDecoded
-                                && (!root.walletTokenApproval || providerApprovalDialogBox.programAdvancedOpen)
-                            textFormat: Text.PlainText
-                            wrapMode: Text.WordWrap
-                            text: (root.programMutableToken ? "Decoded using Field's reference IDL." : "These inputs use labels from the registered IDL.")
-                                + " Decoding does not authorize the call or prove its effects."
-                            color: root.secondary
-                            font.pixelSize: 9
-                        }
-
-                        DialogActionButton {
-                            id: verifyProgramSourceButton
-                            objectName: "verifyProgramSourceButton"
-                            Layout.fillWidth: true
-                            visible: root.publicProgramApproval && (!root.walletTokenApproval || providerApprovalDialogBox.programAdvancedOpen)
-                            enabled: visible && root.programVerificationPossible
-                            text: root.programSourceVerifying ? "Verifying..." : "Check Registry"
-                            onClicked: root.requestProgramVerification()
-                        }
-
-
 
                                 // Registry claim: not an execution or rebuild proof.
                                 ColumnLayout {

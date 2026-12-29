@@ -155,7 +155,11 @@ public:
             }
             accounts_=std::move(current);
             stage_=Stage::Connected;
-            return recoverPending();
+            if (!recoverPending()) return false;
+            // The provider returns the latest non-rejected durable request,
+            // which may already be included. Resolve its exact status before
+            // presenting a pending review or trying to attach an IDL.
+            return request_id_.empty() ? ok() : refreshStatus();
         }
         case ConnectionStatus::Rejected:
         case ConnectionStatus::Expired:
@@ -359,9 +363,10 @@ private:
         const auto& id = std::get<1>(pending);
         if (id) {
             request_id_ = *id;
-            stage_ = Stage::AwaitingApproval;
+            // The ID alone does not establish Pending. Lock until the exact
+            // status read succeeds. refreshStatus attaches only if pending.
+            stage_ = Stage::Unknown;
             idl_status_ = "not_attached";
-            attachIdl();
         }
         return ok();
     }

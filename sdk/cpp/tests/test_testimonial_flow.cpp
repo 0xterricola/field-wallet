@@ -199,8 +199,34 @@ int main()
         check(client.attachments == 1 && client.attachedRequest == "21" &&
               restarted.idlStatus() == "attached", "the recovered request gets the registered IDL");
         check(restarted.refreshStatus() && restarted.stage() == Stage::AwaitingApproval &&
-              client.statusReads == 1 && client.proposals == 0,
+              client.statusReads == 2 && client.proposals == 0,
               "restart refreshes the same request without resending");
+    }
+    { // Historical included request is resolved at reconnect, not presented as new.
+        using namespace field::testimonial;
+        FakeClient c;
+        c.connection=ConnectionOutcome{std::string(32,'1'),ConnectionStatus::Approved};
+        c.pending=std::optional<std::string>{"14"};
+        const auto record=*encodeInstruction("gmgm","terricola",1766400000000);
+        const ProgramCallReadback proof{kPublic,std::string(kProgramId),std::string(kTestnetZoneId),record,record};
+        c.status=TransactionOutcome{"14",TransactionStatus::Included,std::string(64,'5'),proof};
+        TestimonialFlow f(c);
+        check(f.connect()&&f.refreshConnection()&&f.stage()==Stage::Published&&f.publishedRecord()&&
+            f.publishedRecord()->text=="gmgm"&&f.publishedRecord()->username=="terricola"&&
+            f.publicationRecovered()&&c.statusReads==1&&c.attachments==0&&c.proposals==0,
+            "reconnect verifies the historical record immediately without attaching or proposing");
+        FakeClient lost;lost.connection=c.connection;lost.pending=c.pending;
+        lost.status=Error{ErrorKind::TransportFailure,"transport_failure"};
+        TestimonialFlow g(lost);
+        check(g.connect()&&!g.refreshConnection()&&g.stage()==Stage::Unknown&&g.requestId()=="14"&&
+            lost.attachments==0&&!g.propose(kZone,"do not resend","")&&lost.proposals==0,
+            "unverified recovered ID shows unknown and cannot be proposed again");
+        lost.status=TransactionOutcome{"15",TransactionStatus::Pending};
+        check(!g.refreshStatus()&&g.stage()==Stage::Unknown&&lost.attachments==0,
+            "wrong recovered status ID never enables review");
+        lost.status=TransactionOutcome{"14",TransactionStatus::Included,std::string(64,'5'),proof};
+        check(g.refreshStatus()&&g.stage()==Stage::Published&&lost.attachments==0&&lost.proposals==0,
+            "recovered status later verifies the same historical record");
     }
     {   // Unknown outcomes lock the flow: never resent.
         FakeClient client;
@@ -341,6 +367,7 @@ int main()
         check(f.connect()&&c.connections==calls+1,"new grant requires explicit connection");
         c.accounts=std::vector<Account>{{kOtherPublic,AccountKind::Public}};
         c.pending=std::optional<std::string>{"22"};
+        c.status=TransactionOutcome{"22",TransactionStatus::Pending};
         check(f.refreshConnection()&&f.stage()==Stage::AwaitingApproval&&f.requestId()=="22"&&c.proposals==0,
             "after new grant durable pending request is recovered before compose");
     }

@@ -215,6 +215,7 @@ private:
     bool m_privateScanUnverified = false;
     void resetPrivateCatchup();
     bool privateZoneVerified() const;
+    bool tokenReviewZoneMatches(const QString& zone) const;
     void privateZoneChanged();
     bool m_zonePreviewInFlight = false;
     quint64 m_zonePreviewGeneration = 0;

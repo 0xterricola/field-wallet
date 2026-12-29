@@ -4022,7 +4022,10 @@ private slots:
         const QString testnet="52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb";
         const QString program="d7938095a321baf0b3acfd5837434c0694e32afeb3a948f1725fe3215997d6c9";
         const QString definition(64,'2'),hash(64,'e');
-        readyReply(publicId,testnet);
+        auto linkedZone=zonePreview("zone_already_bound");linkedZone["zoneId"]=testnet;
+        account_test::state.zonePreviewReply=account_test::encode(linkedZone);
+        if(receiveLink) readinessReply(publicId,{{"ok",false},{"code","readiness_unavailable"}});
+        else readyReply(publicId,testnet);
         auto& st=account_test::state;
         st.inventories[st.storage].append(account_test::account(privateId,"private"));
         FieldWalletBackend backend;
@@ -4091,6 +4094,8 @@ private slots:
     void foreignTokenProposalRequiresExactRuntimeCapabilityAndCanonicalRequest() {
         const QString testnet="52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb";
         const QString program="d7938095a321baf0b3acfd5837434c0694e32afeb3a948f1725fe3215997d6c9";
+        auto linkedZone=zonePreview("zone_already_bound");linkedZone["zoneId"]=testnet;
+        account_test::state.zonePreviewReply=account_test::encode(linkedZone);
         readyReply(publicId,testnet);
         FieldWalletBackend backend;backend.refreshWallet();account_test::finishAllReadiness();
         const QString definition(64,'2'),request="field-token-receive:v1:"+QString(1995,'A');
@@ -4155,9 +4160,62 @@ private slots:
         QCOMPARE(st.lastForeignToken,QStringList({privateId,testnet,program,definition,request,"07"+QString(30,'0')}));
         QCOMPARE(tokenView(backend).value("requestState"),QJsonValue("queued"));
     }
+    void privateTokenReviewDoesNotDependOnAdvisoryPublicReadiness() {
+        const QString testnet="52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb";
+        const QString program="d7938095a321baf0b3acfd5837434c0694e32afeb3a948f1725fe3215997d6c9";
+        auto& st=account_test::state;
+        auto zone=zonePreview("zone_already_bound");zone["zoneId"]=testnet;
+        st.zonePreviewReply=account_test::encode(zone);
+        // An owned public payer can have no advisory readiness answer.
+        readinessReply(publicId,{{"ok",false},{"code","readiness_unavailable"}});
+        st.inventories[st.storage].append(account_test::account(privateId,"private"));
+        FieldWalletBackend backend;backend.refreshWallet();account_test::finishAllReadiness();
+        backend.selectAccount(privateId);account_test::finishAllReadiness();
+        QCOMPARE(readiness(backend).value("zoneId"),QJsonValue(""));
+        const QString definition(64,'2'),request="field-token-receive:v1:"+QString(1995,'A');
+        auto reply=privateTokenReply(privateId,definition,"not_initialized");
+        reply.insert("zoneId",testnet);reply.insert("programId",program);
+        reply.insert("programEvidence","published_mutable_artifact");reply.insert("tokenReviewAvailable",true);
+        reply.insert("tokenReceiveLinkAvailable",true);reply.insert("tokenReceiveLinkSetupState","eligible");
+        auto discover=[&](){st.tokenReplies[definition]=account_test::encode(reply);backend.discoverToken(privateId,definition);drainTokens();};
+        discover();
+        st.deferAutoSync=true;backend.runAutoSync();QVERIFY(backend.backgroundSyncInFlight());
+        backend.prepareTokenReceiveLink(publicId);
+        QCOMPARE(st.tokenLinkPrepares,0);
+        QCOMPARE(tokenView(backend).value("requestCode"),QJsonValue("operation_in_progress"));
+        QVERIFY(!tokenView(backend).contains("requestState"));
+        st.deferAutoSync=false;st.pendingAutoSync();
+        QVERIFY(!backend.backgroundSyncInFlight());
+        discover();backend.prepareTokenReceiveLink(publicId);
+        QCOMPARE(st.tokenLinkPrepares,1);
+        QCOMPARE(tokenView(backend).value("requestState"),QJsonValue("queued"));
+        QCOMPARE(tokenView(backend).value("queuedFeePayerId"),QJsonValue(publicId));
+        // Same exact bound private context permits recipient proof preparation.
+        reply.insert("holdingStatus","initialized");reply.insert("balanceRaw","42");
+        reply.insert("tokenReceiveLinkSetupState","unavailable");
+        reply.insert("tokenReceiveLinkEvidence","search_history");
+        reply.insert("foreignPrivateTokenReviewAvailable",true);discover();
+        st.linkReply=account_test::encode({{"ok",true},{"accountId",privateId},{"zoneId",testnet},
+            {"programId",program},{"definitionId",definition},{"receiveRequest",request}});
+        backend.loadTokenReceiveLink();QCOMPARE(st.tokenLinkReads,1);st.pendingTokenLink();
+        QCOMPARE(tokenView(backend).value("receiveLinkState"),QJsonValue("ready"));
+        QCOMPARE(tokenView(backend).value("receiveRequest"),QJsonValue(request));
+        backend.prepareForeignPrivateTokenTransfer(request,"1");
+        QCOMPARE(st.foreignTokenPrepares,1);
+        QCOMPARE(tokenView(backend).value("requestState"),QJsonValue("queued"));
+        // A different token zone cannot borrow the authoritative binding.
+        reply.insert("holdingStatus","not_initialized");reply.remove("balanceRaw");
+        reply.remove("tokenReceiveLinkEvidence");reply.remove("foreignPrivateTokenReviewAvailable");
+        reply.insert("tokenReceiveLinkSetupState","eligible");reply.insert("zoneId",QString(64,'b'));
+        discover();backend.prepareTokenReceiveLink(publicId);
+        QCOMPARE(st.tokenLinkPrepares,1);
+    }
+
     void tokenLinkReadAndPrepareStayWalletAccountScoped() {
         const QString testnet="52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb";
         const QString program="d7938095a321baf0b3acfd5837434c0694e32afeb3a948f1725fe3215997d6c9";
+        auto linkedZone=zonePreview("zone_already_bound");linkedZone["zoneId"]=testnet;
+        account_test::state.zonePreviewReply=account_test::encode(linkedZone);
         readyReply(publicId,testnet);
         auto& st=account_test::state;
         st.inventories[st.storage].append(account_test::account(privateId,"private"));

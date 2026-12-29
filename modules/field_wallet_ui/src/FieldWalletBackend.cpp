@@ -469,6 +469,20 @@ bool FieldWalletBackend::privateZoneVerified() const
         isHex64(zone.value("zoneId").toString());
 }
 
+// Public readiness is advisory and can be unavailable even for a bound,
+// synchronized private account. Never require that extra lookup to succeed
+// before a private token operation; require the independently verified bound
+// zone instead. A contradictory readiness answer still fails closed.
+bool FieldWalletBackend::tokenReviewZoneMatches(const QString& zone) const
+{
+    if (!isHex64(zone)) return false;
+    if (accountKind() != QStringLiteral("private")) return m_readinessZone == zone;
+    QJsonObject binding;
+    return privateZoneVerified() && parseObject(zoneBindingJson(), binding)
+        && binding.value("zoneId") == zone
+        && (m_readinessZone.isEmpty() || m_readinessZone == zone);
+}
+
 void FieldWalletBackend::privateZoneChanged()
 {
     // Also distinguish A→B→A transitions from an uninterrupted A scan.
@@ -6433,7 +6447,7 @@ void FieldWalletBackend::autoTrackCreatedHoldings(const QJsonArray& verified)
                 r.value("tokenActor")==account&&ownedAccountKind(accountsJson(),payer)=="public";
             if(r.value("outcome")!="applied"||r.value("moduleName")!="Field Wallet"||
                r.value("tokenAction")!="token_initialize"||(!private_init&&!link)||r.value("programId")!=canonicalProgram||
-               r.value("receiptZone")!=canonicalZone||m_readinessZone!=canonicalZone||
+               r.value("receiptZone")!=canonicalZone||!tokenReviewZoneMatches(canonicalZone)||
                !isHex64(r.value("txHash").toString()))continue;
             const auto entry=canonicalZone+":"+canonicalProgram+":"+r.value("tokenDefinition").toString();
             bool ok=false;const auto id=r.value("requestId").toString().toULongLong(&ok);
@@ -6453,7 +6467,7 @@ void FieldWalletBackend::autoTrackCreatedHoldings(const QJsonArray& verified)
         const auto identity=parseTrackedEntry(entry);
         const auto mode=parts[4];
         bool ok=false;const auto id=parts[0].toULongLong(&ok);
-        if(!ok||!id||!identity||suppressed.contains(entry)||identity->zone!=m_readinessZone||
+        if(!ok||!id||!identity||suppressed.contains(entry)||!tokenReviewZoneMatches(identity->zone)||
            !QStringList{"associated","direct","private","link"}.contains(mode)||
            ((mode=="private"||mode=="link")!=(kind=="private")))continue;
         QJsonObject applied;
@@ -6486,7 +6500,7 @@ void FieldWalletBackend::autoTrackCreatedHoldings(const QJsonArray& verified)
                 m_autoTrackInFlight=false;
                 if(wallet!=storagePath()||account!=accountId().toLower()||kind!=accountKind()||
                    walletState()!="open")return;
-                if(m_readinessZone!=identity->zone){
+                if(!tokenReviewZoneMatches(identity->zone)){
                     setTrackedAssetsError(QStringLiteral("Token zone changed during refresh."));
                     setAssetsRefreshError(QStringLiteral("Token refresh incomplete · retry Refresh."));
                     setTrackedAssetsLoaded(true);
@@ -8741,15 +8755,22 @@ void FieldWalletBackend::prepareForeignPrivateTokenTransfer(QString receiveReque
 {
     QJsonObject token;
     const auto amount=field_wallet_ui::decimalToLe16Hex(units);
-    if(!m_logos||walletState()!="open"||m_autoSyncInFlight||m_autoSyncAwaitingStatus||
-       !accountsLoaded()||walletBusy()||walletSwitchBusy()||accountBusy()||
+    if(!m_logos||walletState()!="open"||!accountsLoaded()||
        !parseObject(tokenDiscoveryJson(),token)||
        (token.contains("requestState")&&token.value("requestState")!="verification_pending")||
        token.value("state")!="ready"||
        token.value("foreignPrivateTokenReviewAvailable")!=true||token.value("holdingStatus")!="initialized"||
-       token.value("accountId")!=accountId().toLower()||token.value("zoneId")!=m_readinessZone||
+       token.value("accountId")!=accountId().toLower()||
        token.value("accountKind")!=accountKind()||!tokenReceiveRequestSyntax(receiveRequest)||
        !amount||!isCanonicalU128(units)||units=="0")return;
+    if(m_autoSyncInFlight||m_autoSyncAwaitingStatus||walletBusy()||walletSwitchBusy()||accountBusy()){
+        token.insert("requestCode","operation_in_progress");setTokenDiscoveryJson(compactJson(token));return;
+    }
+    if(!tokenReviewZoneMatches(token.value("zoneId").toString())){
+        token.insert("requestState","refused");token.insert("requestCode","token_context_unverified");
+        setTokenDiscoveryJson(compactJson(token));return;
+    }
+    token.remove("requestCode");
     token.insert("requestState","verifying_recipient");
     const auto snapshot=compactJson(token),wallet=storagePath();
     const auto discovery=m_tokenDiscoveryGeneration,context=m_requestContextGeneration;
@@ -8767,7 +8788,7 @@ void FieldWalletBackend::prepareForeignTokenAttempt(QJsonObject token,QString re
     const auto current=[this,token,wallet,snapshot,context,discovery]{
         return wallet==storagePath()&&context==m_requestContextGeneration&&discovery==m_tokenDiscoveryGeneration&&
             snapshot==tokenDiscoveryJson()&&walletState()=="open"&&accountId().toLower()==token.value("accountId")&&
-            accountKind()==token.value("accountKind")&&m_readinessZone==token.value("zoneId");
+            accountKind()==token.value("accountKind")&&tokenReviewZoneMatches(token.value("zoneId").toString());
     };
     if(!current())return;
     if(!m_logos||deadline.hasExpired()||!accountsLoaded()||walletBusy()||walletSwitchBusy()||accountBusy()||
@@ -8807,12 +8828,20 @@ void FieldWalletBackend::prepareForeignTokenAttempt(QJsonObject token,QString re
 void FieldWalletBackend::prepareTokenReceiveLink(QString payer)
 {
     QJsonObject token;
-    if(!m_logos||walletState()!="open"||m_autoSyncInFlight||m_autoSyncAwaitingStatus||
+    if(!m_logos||walletState()!="open"||
        !accountsLoaded()||!parseObject(tokenDiscoveryJson(),token)||token.contains("requestState")||
        token.value("tokenReceiveLinkAvailable")!=true||token.value("tokenReceiveLinkSetupState")!="eligible"||token.value("holdingStatus")!="not_initialized"||
        token.value("accountKind")!="private"||accountKind()!="private"||
-       token.value("accountId")!=accountId().toLower()||token.value("zoneId")!=m_readinessZone||
-       !isHex64(payer)||ownedAccountKind(accountsJson(),payer)!="public")return;
+       token.value("accountId")!=accountId().toLower())return;
+    if(m_autoSyncInFlight||m_autoSyncAwaitingStatus||walletBusy()||walletSwitchBusy()||accountBusy()){
+        token.insert("requestCode","operation_in_progress");setTokenDiscoveryJson(compactJson(token));return;
+    }
+    if(!tokenReviewZoneMatches(token.value("zoneId").toString())){
+        token.insert("requestState","refused");token.insert("requestCode","token_context_unverified");
+        setTokenDiscoveryJson(compactJson(token));return;
+    }
+    if(!isHex64(payer)||ownedAccountKind(accountsJson(),payer)!="public")return;
+    token.remove("requestCode");
     token.insert("requestState","saving");
     const auto snapshot=compactJson(token), wallet=storagePath();
     const auto generation=m_requestContextGeneration;
@@ -8858,12 +8887,17 @@ void FieldWalletBackend::loadTokenReceiveLink()
 void FieldWalletBackend::loadTokenReceiveLinkAttempt(unsigned remaining,QDeadlineTimer deadline)
 {
     QJsonObject token;
-    if(!m_logos||walletState()!="open"||m_autoSyncInFlight||m_autoSyncAwaitingStatus||
+    if(!m_logos||walletState()!="open"||
        !accountsLoaded()||!parseObject(tokenDiscoveryJson(),token)||
        token.value("tokenReceiveLinkAvailable")!=true||token.value("holdingStatus")!="initialized"||
        token.value("accountKind")!="private"||accountKind()!="private"||
-       token.value("accountId")!=accountId().toLower()||token.value("zoneId")!=m_readinessZone||
+       token.value("accountId")!=accountId().toLower()||
        (remaining==10&&token.value("receiveLinkState")=="loading"))return;
+    if(m_autoSyncInFlight||m_autoSyncAwaitingStatus||!tokenReviewZoneMatches(token.value("zoneId").toString())){
+        token.remove("receiveRequest");token.insert("receiveLinkState","unavailable");
+        token.insert("receiveLinkCode",m_autoSyncInFlight||m_autoSyncAwaitingStatus?"operation_in_progress":"token_context_unverified");
+        setTokenDiscoveryJson(compactJson(token));return;
+    }
     token.remove("receiveRequest");
     token.remove("receiveLinkCode");
     token.insert("receiveLinkState","loading");
@@ -8872,7 +8906,7 @@ void FieldWalletBackend::loadTokenReceiveLinkAttempt(unsigned remaining,QDeadlin
     setTokenDiscoveryJson(snapshot);
     auto done=[this,wallet,snapshot,generation,token,remaining,deadline](logos::AsyncResult<QString> reply) mutable {
         if(wallet!=storagePath()||generation!=m_tokenDiscoveryGeneration||snapshot!=tokenDiscoveryJson()||
-           accountId().toLower()!=token.value("accountId")||m_readinessZone!=token.value("zoneId"))return;
+           accountId().toLower()!=token.value("accountId")||!tokenReviewZoneMatches(token.value("zoneId").toString()))return;
         QJsonObject result;
         bool valid=reply.ok()&&parseObject(reply.value,result)&&result.value("ok")==true;
         for(auto key:{"accountId","zoneId","programId","definitionId"})valid&=result.value(key)==token.value(key);
@@ -8895,7 +8929,7 @@ void FieldWalletBackend::loadTokenReceiveLinkAttempt(unsigned remaining,QDeadlin
                 (code=="token_receive_history_pending"||code=="token_receive_saved_history_pending"||code=="token_receive_history_unavailable")){
                 QTimer::singleShot(500,this,[this,wallet,snapshot,generation,token,remaining,deadline,code]() mutable {
                     if(wallet!=storagePath()||generation!=m_tokenDiscoveryGeneration||snapshot!=tokenDiscoveryJson()||
-                       accountId().toLower()!=token.value("accountId")||m_readinessZone!=token.value("zoneId"))return;
+                       accountId().toLower()!=token.value("accountId")||!tokenReviewZoneMatches(token.value("zoneId").toString()))return;
                     if(deadline.hasExpired()||m_autoSyncInFlight||m_autoSyncAwaitingStatus||!accountsLoaded()||walletState()!="open"){
                         token.insert("receiveLinkState","unavailable");
                         token.insert("receiveLinkCode",code);

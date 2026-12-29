@@ -1562,6 +1562,15 @@ Item {
                 compare(fakeBackend.linkPayer,oldPayer)
                 compare(fakeBackend.holdingRequests,before)
                 payers.itemAt(0).clicked();tryCompare(external,"enabled",true)
+                fakeBackend.backgroundSyncInFlight=true
+                tryCompare(external,"enabled",false)
+                tryCompare(findChild(dialog,"tokenSyncNotice"),"visible",true)
+                verify(external.text.indexOf("Waiting")>=0)
+                compare(fakeBackend.linkPayer,oldPayer)
+                fakeBackend.backgroundSyncInFlight=false
+                tryCompare(external,"enabled",true)
+                tryCompare(findChild(dialog,"tokenSyncNotice"),"visible",false)
+
                 ownChoice.clicked()
                 tryVerify(function(){return own.visible && own.enabled && !external.visible && !disclosure.visible})
                 compare(dialog.tokenLinkPayer,"")
@@ -4397,6 +4406,8 @@ Item {
                 var button=findChild(view,"verifyProgramSourceButton"), label=findChild(view,"programSourceVerificationLabel")
                 compare(fakeBackend.programVerificationCalls,0)
                 tryVerify(function(){return button.enabled && button.visible && button.width > 0 && button.height > 0})
+                compare(button.visualRole,"primary")
+                verify(!findChild(view,"genericProgramCheckFeeButton").visible)
                 wait(40) // allow the newly opened dialog layout to settle before mouse input
                 mouseClick(button)
                 tryCompare(fakeBackend,"programVerificationCalls",1)
@@ -4477,6 +4488,17 @@ Item {
                     feeEstimate:"1",minimumReserve:"2",maxCharge:"3",nextReserve:"3",
                     effectScope:"single_public_actor_v1",signer:reviewed.accountId,program:program,zone:zone,
                     image:reviewed.registry.liveImage,idlSha256:"aa".repeat(32),instructionHex:"0a0b"}
+                // Before a fee review the registry step is complete. Only
+                // Check fee is cyan, and every generic input remains readable.
+                var noFee=JSON.parse(JSON.stringify(reviewed));delete noFee.feeReview
+                fakeBackend.approvalProgramVerificationJson=JSON.stringify(noFee)
+                findChild(view,"programAdvancedToggle").clicked()
+                var nextFee=findChild(view,"genericProgramCheckFeeButton")
+                tryVerify(function(){return nextFee.visible && nextFee.enabled})
+                compare(nextFee.visualRole,"primary")
+                verify(!button.visible)
+                compare(fields.text,"Action · safe_unlimited_approval\ntext [escaped] · a\\u{202e}b\nusername · none")
+                findChild(view,"programAdvancedToggle").clicked()
                 fakeBackend.approvalProgramVerificationJson = JSON.stringify(reviewed)
                 var confirm = findChild(view,"genericProgramConfirmButton")
                 tryCompare(confirm,"enabled",true)
@@ -4492,6 +4514,11 @@ Item {
                 var feeSummary=findChild(view,"genericProgramFeeSummary")
                 verify(feeSummary.visible && feeSummary.text.indexOf("Maximum debit") >= 0)
                 verify(risk.visible && confirm.enabled)
+                compare(confirm.visualRole,"primary")
+                verify(!nextFee.visible && !button.visible)
+                verify(risk.text.indexOf("unlimited spending rights") < 0)
+                verify(summary.text.indexOf("network fee only") >= 0)
+
                 confirm.clicked()
                 fakeBackend.approvalBusy=true;fakeBackend.approvalSubmitting=true
                 tryCompare(findChild(view,"pendingProgramActivity"),"visible",true)

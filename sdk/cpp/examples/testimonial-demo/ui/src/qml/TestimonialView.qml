@@ -98,6 +98,7 @@ Rectangle {
         } catch(error) { return null }
     }
     readonly property bool showCompose: canChooseAccount && !proposalLocked && !connectionCheckRequired
+    readonly property bool reviewDetailsReady: stage === "awaiting_approval" && !!appState && appState.idlStatus === "attached"
     readonly property string stageHeading: {
         if (proposalLocked && (stage === "idle" || canChooseAccount))
             return "Check proposal status"
@@ -107,7 +108,7 @@ Rectangle {
         case "idle": return "Connect your wallet"
         case "awaiting_connection": return "Connection requested"
         case "connected": return "Write a testimonial"
-        case "awaiting_approval": return "Awaiting wallet review"
+        case "awaiting_approval": return reviewDetailsReady ? "Ready for wallet review" : "Verify review details"
         case "publishing": return "Publishing"
         case "submitted": return "Submitted"
         case "included": return "Included"
@@ -202,8 +203,9 @@ Rectangle {
         case "idle": return "Connect Field Wallet to review and publish one public testimonial per account."
         case "awaiting_connection": return "Approve the connection in Field Wallet, then check again."
         case "connected": return "Connected. Choose an account and write your testimonial."
-        case "awaiting_approval": return "Proposed (request " + appState.requestId + "). "
-            + "Open Requests in Field Wallet to review the instruction and fee."
+        case "awaiting_approval": return reviewDetailsReady
+            ? "Open Field Wallet → Requests to review your testimonial and network fee."
+            : "Your testimonial is saved as request " + appState.requestId + ". Nothing has been sent."
         case "publishing": return "Field Wallet is sending it."
         case "submitted": return "Submitted by Field Wallet, not yet included."
         case "included": return "Included in a block. The public record has not been verified yet."
@@ -219,15 +221,11 @@ Rectangle {
     // Whether Field holds the program's registered IDL for this request, so it
     // can decode the exact bytes in its review. Informational only.
     readonly property string idlStatusText: {
-        if (!appState || stage !== "awaiting_approval" || typeof appState.idlStatus !== "string")
+        if (!appState || stage !== "awaiting_approval" || reviewDetailsReady)
             return ""
-        switch (appState.idlStatus) {
-        case "attached": return "Registered IDL attached for review."
-        case "none": return ""
-        case "registry_not_fresh": return "IDL not verified yet. Retry the IDL check for this same request."
-        case "program_idl_mismatch": return "IDL does not match the registry. Field shows only raw bytes."
-        }
-        return "IDL not verified yet. Retry the IDL check for this same request."
+        if (appState.idlStatus === "program_idl_mismatch" || appState.idlStatus === "idl_reference_changed")
+            return "The review details do not match the program registry. Do not approve an unverified review. Check the same request again."
+        return "Field Wallet needs to verify the review details before you approve. Checking again does not create another request."
     }
 
     readonly property string errorText: {
@@ -647,10 +645,10 @@ Rectangle {
                 ActionButton {
                     objectName: "refreshStatusButton"
                     Layout.fillWidth: true
-                    primaryAction: true
+                    primaryAction: !root.reviewDetailsReady
                     text: root.stage === "unknown" && root.appState && root.appState.requestId === ""
-                        ? "Check original proposal" : root.stage === "awaiting_approval" && root.appState && typeof root.appState.idlStatus === "string" && root.appState.idlStatus !== "attached" && root.appState.idlStatus !== "none"
-                        ? "Retry IDL check" : "Refresh status"
+                        ? "Check original proposal" : root.stage === "awaiting_approval" && !root.reviewDetailsReady
+                        ? (root.busy ? "Verifying review details…" : "Verify review details") : "Refresh status"
                     visible: root.appState && (root.stage === "unknown" || root.appState.requestId !== "") &&
                         root.stage !== "idle" && root.stage !== "awaiting_connection" && !root.showCompose && !root.connectionCheckRequired
                     enabled: !!root.backend && !root.busy
