@@ -2175,12 +2175,21 @@ Rectangle {
 
     readonly property bool backgroundSyncBusy: !!backend && backend.backgroundSyncInFlight === true
     readonly property bool statusCheckPending: !!backend && backend.executionStatusPending === true
-    readonly property bool foregroundActive: sendDialog.visible || tokenDialog.visible ||
+    readonly property bool otherForegroundActive: sendDialog.visible || tokenDialog.visible ||
         receiveDialog.visible || accountManager.visible || zoneBindDialog.visible ||
-        emptyRequestsDialog.visible || emptyDraftsDialog.visible || privateInboxDialog.visible || approvalVisible || operationPending || walletMenu.visible || accountMenu.visible
-    onForegroundActiveChanged: {
+        emptyRequestsDialog.visible || emptyDraftsDialog.visible || approvalVisible || operationPending || walletMenu.visible || accountMenu.visible
+    readonly property bool foregroundActive: otherForegroundActive || privateInboxDialog.visible
+    // A list-only Inbox opened during catch-up is a read-only view. Let the
+    // existing idle scanner finish, while preserving the ordinary foreground
+    // exclusion for all receipt details/review/claim and other dialogs.
+    readonly property bool syncForegroundActive: otherForegroundActive ||
+        (privateInboxDialog.visible && (!privateInboxDialog.catchupListOnly ||
+            privateInboxDialog.selectedPosition.length > 0 || privateInboxDialog.busy))
+    onSyncForegroundActiveChanged: {
         if (backend && backend.setForegroundActive)
-            backend.setForegroundActive(foregroundActive)
+            backend.setForegroundActive(syncForegroundActive)
+    }
+    onForegroundActiveChanged: {
         if (!foregroundActive)
             Qt.callLater(refreshPrivateInbox)
     }
@@ -2460,7 +2469,7 @@ Rectangle {
         switch (privateSyncState) {
         case "syncing":
             if (privateScanVisible && privateScanProgress)
-                return "Syncing private history · " + Math.floor(privateScanFraction * 100)
+                return (privateSyncActive ? "Syncing private history · " : "Catching up private history · ") + Math.floor(privateScanFraction * 100)
                     + "% · " + privateScanProgress.scannedBlock.toLocaleString(Qt.locale("en_US"), "f", 0)
                     + " / " + privateScanProgress.targetBlock.toLocaleString(Qt.locale("en_US"), "f", 0) + " blocks"
             if (privateScanInFlight)
@@ -2559,8 +2568,8 @@ Rectangle {
     function activityFungibleSymbol(entry) {
         if (!entry || !zoneBinding || zoneBinding.pendingReopen === true)
             return ""
-        var program = entry.kind === "token_transfer" ? entry.tokenProgramId : entry.kind === "private_receipt" && entry.creditKind === "token"
-            ? entry.tokenProgram : entry.kind === "public_program_call_review" && entry.tokenAction
+        if (entry.kind === "private_receipt") return receiptFungibleSymbol(entry)
+        var program = entry.kind === "token_transfer" ? entry.tokenProgramId : entry.kind === "public_program_call_review" && entry.tokenAction
             ? entry.programId : ""
         if (entry.kind === "public_program_call_review" &&
                 (entry.tokenRoute === "public_associated_token_v1" ||
@@ -2572,22 +2581,84 @@ Rectangle {
             ? publishedFungibleSymbol(entry.kind === "token_transfer" ? entry.tokenDefinitionId : entry.tokenDefinition) : ""
     }
     function activityRawTokenAmount(entry) {
+        if (entry && entry.kind === "private_receipt" && entry.creditKind === "token")
+            return receiptTokenRaw(entry)
         if (!activityFungibleSymbol(entry)) return ""
-        var raw = entry.kind === "private_receipt" ? entry.amountBaseUnits
-            : entry.kind === "token_transfer" ? le16ToDecimal(entry.amountLe16Hex)
+        var raw = entry.kind === "token_transfer" ? le16ToDecimal(entry.amountLe16Hex)
             : entry.tokenAction === "token_transfer" ? le16ToDecimal(entry.tokenAmountLe16) : ""
         return validFungibleRaw(raw) ? raw : ""
     }
     function activityTokenAmount(entry) {
         return fungibleAmountDisplay(le16ToDecimal(entry.tokenAmountLe16), activityFungibleSymbol(entry))
     }
+    // Inbox and claim-review records carry creditKind, tokenProgram and
+    // tokenDefinition, not Activity's synthetic kind discriminator.
+    // Published precision belongs to the exact definition+program+zone;
+    // an identity-level display fact is not execution/source attestation.
+    function receiptFungibleSymbol(entry) {
+        if (!entry || entry.creditKind !== "token" || !zoneBinding
+                || zoneBinding.pendingReopen !== false
+                || (entry.zoneId && entry.zoneId !== zoneBinding.zoneId)
+                || !canonicalFungibleDeployment(zoneBinding.zoneId, entry.tokenProgram))
+            return ""
+        return publishedFungibleSymbol(entry.tokenDefinition)
+    }
+    function receiptTokenRaw(entry) {
+        if (!entry || entry.creditKind !== "token") return ""
+        var raw = entry.amountBaseUnits
+        return raw === "0" || validFungibleRaw(raw) ? raw : ""
+    }
     function receiptAmount(entry) {
         if (!entry) return "—"
         if (entry.creditKind === "token") {
-            var symbol = activityFungibleSymbol(entry)
-            return fungibleAmountDisplay(entry.amountBaseUnits, symbol)
+            var raw = receiptTokenRaw(entry)
+            if (raw === "") return "Token amount unavailable"
+            var symbol = receiptFungibleSymbol(entry)
+            if (!symbol) return "Token amount · precision unavailable"
+            return raw === "0" ? "0 " + symbol : fungibleAmountDisplay(raw, symbol)
         }
         return formatBaseUnits(entry.amountBaseUnits)
+    }
+    function privateReceiptReviewFailureText(code, unknown) {
+        if (unknown) {
+            if (code === "receipt_review_transport_unavailable")
+                return "Fee review did not return. Refresh receipt status before trying another review."
+            if (code === "receipt_attempt_already_recorded")
+                return "An attempt is already recorded for this payment. Check its status before taking further action."
+            if (code === "operation_in_progress")
+                return "The wallet is still completing another operation. Refresh receipt status when it is ready."
+            if (code === "private_sync_stale" || code === "token_receipt_sync_stale")
+                return "Private synchronization is not current. Close Inbox, sync the private account, then refresh receipt status."
+            if (code === "receipt_journal_unverified")
+                return "The receipt attempt record could not be verified. Check receipt status before another review."
+            return "Fee review outcome could not be verified. Refresh receipt status before trying another review."
+        }
+        var text = "The fee could not be verified."
+        switch (code) {
+        case "private_sync_stale": case "token_receipt_sync_stale":
+            text = "Private synchronization is not current. Close Inbox, sync the private account, then review again."; break
+        case "token_receipt_head_changed":
+            text = "The network advanced while checking the fee. Sync if needed, then review again."; break
+        case "token_receipt_artifact_unverified": case "token_receipt_catalog_unavailable":
+            text = "The token program evidence could not be verified."; break
+        case "token_receipt_holding_unverified":
+            text = "The matching private token holding could not be verified."; break
+        case "token_receipt_payer_unverified":
+            text = "The selected public fee payer could not be verified."; break
+        case "insufficient_public_fee_balance":
+            text = "The public fee payer does not have enough native funds for the reviewed maximum."; break
+        case "pending_credit_changed": case "token_receipt_message_changed":
+            text = "The selected payment changed or is no longer available. Refresh Inbox before reviewing again."; break
+        case "pending_list_unavailable":
+            text = "The pending payments list is unavailable. Refresh Inbox when the network is ready."; break
+        case "token_receipt_context_unverified": case "token_receipt_context_changed": case "wallet_changed":
+            text = "The wallet or payment verification context changed. Refresh and review again."; break
+        case "request_quarantined":
+            text = "An unresolved wallet operation must be checked before another fee review."; break
+        case "wallet_session_unavailable": case "token_receipt_message_binding_unavailable":
+            text = "The required wallet receipt operation is unavailable."; break
+        }
+        return text + " Nothing submitted from this review."
     }
     function privateReceiptActivityLabel(entry) {
         if(entry.outcome !== "applied") return activityLabel(entry.outcome, entry.initialFeeCheckUnverified)
@@ -3334,6 +3405,13 @@ Rectangle {
     // the actual availability edge so the pending dot never needs a click.
     onPrivateInboxAvailableChanged: if (privateInboxAvailable) Qt.callLater(refreshPrivateInbox)
     readonly property bool privateInboxSyncStale: backend && ["failed","stale","never","syncing"].indexOf(backend.privateSyncState) >= 0
+    readonly property bool privateInboxCatchup: privateSyncState === "syncing" ||
+        (privateSyncState === "failed" && !!privateScanProgress)
+    onPrivateInboxSnapshotChanged: {
+        if (privateInboxDialog.visible && privateInboxDialog.catchupListOnly &&
+                !privateInboxSyncStale && privateInboxSnapshot)
+            privateInboxDialog.catchupListOnly = false
+    }
     readonly property bool privateInboxPending: !privacyMode && foreignPrivateTransferReleased && liveAccountKind === "private"
         && !privateInboxSyncStale
         && !(backend && (backend.privateInboxBusy || backend.privateInboxRefreshPending === true))
@@ -3341,7 +3419,7 @@ Rectangle {
         return entry.status === "pending" || entry.status === "submitted" || entry.status === "indeterminate"
     })
     function refreshPrivateInbox() {
-        if (privateInboxAvailable && backend && backend.refreshPrivateInbox && !backend.privateReceiptBusy
+        if (privateInboxAvailable && !privateInboxCatchup && backend && backend.refreshPrivateInbox && !backend.privateReceiptBusy
                 && !backend.privateInboxBusy && (!foregroundActive || privateInboxDialog.visible)
                 && (!privateInboxSyncStale || privateInboxDialog.visible))
             backend.refreshPrivateInbox(liveAccountId)
@@ -3909,6 +3987,7 @@ Rectangle {
         // Long labels (account names) wrap instead of eliding in menus, so
         // the full name is always readable there.
         property bool wrapLabel: false
+        property bool requestAttention: false
         Accessible.name: text
         hoverEnabled: true
         leftPadding: entry.checkable ? 32 : 12
@@ -3921,8 +4000,8 @@ Rectangle {
             color: !entry.enabled ? "transparent"
                 : entry.down ? fieldTheme.pressed
                 : entry.highlighted || entry.hovered || entry.activeFocus
-                    ? fieldTheme.hover : "transparent"
-            border.width: entry.enabled && entry.activeFocus ? 1 : 0
+                    ? fieldTheme.hover : entry.requestAttention ? fieldTheme.accentSoft : "transparent"
+            border.width: entry.enabled && (entry.activeFocus || entry.requestAttention) ? 1 : 0
             border.color: root.cyan
         }
         contentItem: Text {
@@ -4506,26 +4585,64 @@ Rectangle {
                 Layout.preferredWidth: 210
                 Layout.preferredHeight: 40
                 hoverEnabled: true
-                text: "Wallet · " + root.currentWalletLabel + connectedAppsPanel.pendingSuffix + "  ▾"
-                Accessible.name: text + (connectedAppsPanel.pendingSuffix.length
-                    ? " · Pending app connections" + connectedAppsPanel.pendingSuffix : "")
+                readonly property bool pendingConnection: connectedAppsPanel.pendingRequestCount > 0
+                text: "Wallet · " + root.currentWalletLabel + (pendingConnection
+                    ? " · " + connectedAppsPanel.pendingRequestLabel : "") + "  ▾"
+                Accessible.name: "Wallet · " + root.currentWalletLabel + (pendingConnection
+                    ? " · " + connectedAppsPanel.pendingRequestLabel + " awaiting review" : "")
                 enabled: !root.privacyMode && !root.walletHomeVisible
                 onClicked: walletMenu.open()
                 background: Rectangle {
                     radius: 20
-                    color: walletSelector.hovered ? fieldTheme.hover : root.panel
-                    border.width: 1
-                    border.color: walletSelector.activeFocus ? root.cyan : root.line
+                    color: walletSelector.hovered ? fieldTheme.hover
+                        : walletSelector.pendingConnection ? fieldTheme.accentSoft : root.panel
+                    border.width: walletSelector.pendingConnection ? 2 : 1
+                    border.color: walletSelector.activeFocus || walletSelector.pendingConnection ? root.cyan : root.line
                 }
-                contentItem: Text {
-                    text: walletSelector.text
-                    color: root.primary
-                    font.pixelSize: 12
-                    font.weight: Font.Medium
-                    textFormat: Text.PlainText
-                    elide: Text.ElideMiddle
-                    horizontalAlignment: Text.AlignHCenter
-                    verticalAlignment: Text.AlignVCenter
+                contentItem: RowLayout {
+                    spacing: 6
+                    Text {
+                        objectName: "activeWalletNameLabel"
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        text: "Wallet · " + root.currentWalletLabel
+                        color: root.primary
+                        font.pixelSize: 12
+                        font.weight: Font.Medium
+                        textFormat: Text.PlainText
+                        elide: Text.ElideMiddle
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                    Rectangle {
+                        objectName: "walletConnectionRequestBadge"
+                        visible: walletSelector.pendingConnection
+                        Layout.preferredWidth: Math.min(94, connectionBadgeText.implicitWidth + 12)
+                        Layout.preferredHeight: 22
+                        radius: 11
+                        color: root.cyan
+                        Text {
+                            id: connectionBadgeText
+                            objectName: "walletConnectionRequestBadgeText"
+                            anchors.fill: parent
+                            anchors.leftMargin: 6
+                            anchors.rightMargin: 6
+                            text: connectedAppsPanel.pendingRequestCount + (connectedAppsPanel.pendingRequestCount === 1
+                                ? " request" : " requests")
+                            color: fieldTheme.textOnAccent
+                            font.pixelSize: 11
+                            font.weight: Font.DemiBold
+                            elide: Text.ElideRight
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                        }
+                    }
+                    Text {
+                        text: "▾"
+                        color: root.primary
+                        font.pixelSize: 12
+                        verticalAlignment: Text.AlignVCenter
+                    }
                 }
                 FieldMenu {
                     id: walletMenu
@@ -4553,7 +4670,10 @@ Rectangle {
                     }
                     FieldMenuItem {
                         objectName: "connectedAppsButton"
-                        text: "Connected apps" + connectedAppsPanel.pendingSuffix
+                        requestAttention: connectedAppsPanel.pendingRequestCount > 0
+                        wrapLabel: requestAttention
+                        text: "Connected apps" + (requestAttention
+                            ? "\n" + connectedAppsPanel.pendingRequestLabel : "")
                         enabled: !root.privacyMode && root.walletState === "open"
                         onTriggered: connectedAppsPanel.openPanel()
                     }
@@ -13870,7 +13990,9 @@ Rectangle {
         padding: 24
         closePolicy: busy || checkingList || dashboardDetached ? Popup.NoAutoClose : Popup.CloseOnEscape
         readonly property bool checkingList: selectedPosition.length === 0 && !!root.backend
+            && !root.privateInboxCatchup
             && (root.backend.privateInboxBusy || root.backend.privateInboxRefreshPending === true)
+        property bool catchupListOnly: false
         property string expectedAccount: ""
         property string expectedStorage: ""
         property string selectedPosition: ""
@@ -13910,7 +14032,9 @@ Rectangle {
         }) || null
         readonly property bool selectedRefund: !!selected && selected.creditKind === "fee_refund"
         readonly property bool selectedToken: !!selected && selected.creditKind === "token"
-        readonly property bool currentReceiptReview: !busy && !!review && review.ok === true
+        readonly property bool receiptReviewUnknown: (!!selected && selected.reviewUnverified === true)
+            || (!!review && review.ok === false && review.reviewOutcome !== "not_sent")
+        readonly property bool currentReceiptReview: !busy && !receiptReviewUnknown && !!review && review.ok === true
             && review.payerId === payerId && review.bufferPercent === bufferPercent
             && (selectedToken ? review.creditKind === "token" && review.tokenDefinition === selected.tokenDefinition
                 && review.tokenProgram === selected.tokenProgram && review.amountBaseUnits === selected.amountBaseUnits
@@ -13946,6 +14070,7 @@ Rectangle {
         }
         // Start the scoped read before the opening transition paints an old list.
         onAboutToShow: {
+            catchupListOnly = root.privateInboxCatchup
             selectedPosition = ""
             payerId = ""
             bufferPercent = "10"
@@ -13957,13 +14082,14 @@ Rectangle {
             root.refreshPrivateInbox()
         }
         onClosed: {
+            catchupListOnly = false
             submitting=false
             submissionTerms=""
             submissionHandoffTimedOut=false
             if (root.backend && root.backend.clearPrivateReceiptReview) root.backend.clearPrivateReceiptReview()
         }
         function chooseEntry(position) {
-            if (busy || checkingList || !matching) return
+            if (busy || checkingList || !matching || root.privateInboxCatchup || root.backgroundSyncBusy) return
             root.backend.clearPrivateReceiptReview()
             selectedPosition = position
             payerId = publicPayers.length === 1 ? publicPayers[0].accountId.toLowerCase() : ""
@@ -14058,7 +14184,10 @@ Rectangle {
                 objectName: "privateInboxMessage"
                 Layout.fillWidth: true
                 visible: !privateInboxDialog.selectedPosition.length
-                text: root.backend && root.backend.privateInboxBusy ? "Checking private payments…"
+                text: root.privateInboxCatchup ? (root.privateSyncState === "syncing"
+                        ? "Catching up private history. Inbox updates when synchronization finishes."
+                        : "Private history is incomplete. Sync to check for new payments.")
+                    : root.backend && root.backend.privateInboxBusy ? "Checking private payments…"
                     : root.privateInboxSnapshot && (root.privateInboxSnapshot.ok === false || root.privateInboxSnapshot.listingAvailable === false) ? "Inbox could not be checked. Existing receipt records remain available."
                     : root.privateInboxSyncStale ? "Inbox may be out of date. Sync this private account to check for new payments."
                     : !root.privateInboxSnapshot ? "Check for private payments."
@@ -14111,6 +14240,7 @@ Rectangle {
                                     anchors.verticalCenter: parent.verticalCenter
                                     spacing: 4
                                     Text {
+                                        objectName: "privateInboxEntryAmount"
                                         width: parent.width
                                         elide: Text.ElideRight
                                         text: root.receiptAmount(modelData)
@@ -14122,7 +14252,8 @@ Rectangle {
                                     Text {
                                         width: parent.width
                                         elide: Text.ElideRight
-                                        text: modelData.status === "included" ? "Applied"
+                                        text: modelData.status === "pending" && modelData.reviewUnverified === true ? "Fee review unverified"
+                                            : modelData.status === "included" ? "Applied"
                                             : modelData.status === "submitted" ? "Submitted"
                                              : modelData.status === "indeterminate" ? "Outcome unknown" : modelData.status === "reverted" ? "Reverted"
                                             : modelData.creditKind === "fee_refund" ? "Awaiting collection" : "Awaiting claim"
@@ -14138,6 +14269,7 @@ Rectangle {
                                     anchors.verticalCenter: parent.verticalCenter
                                     text: modelData.status === "pending" ? "Review" : "Details"
                                     enabled: privateInboxDialog.matching && !privateInboxDialog.busy
+                                        && !root.privateInboxCatchup && !root.backgroundSyncBusy
                                         && !(root.backend && root.backend.privateInboxBusy)
                                     onClicked: privateInboxDialog.chooseEntry(modelData.position)
                                 }
@@ -14147,24 +14279,13 @@ Rectangle {
                 }
             }
             Text {
+                objectName: "privateReceiptAmountDisplay"
                 Layout.fillWidth: true
                 visible: privateInboxDialog.selectedPosition.length > 0
-                text: {
-                    var r = privateInboxDialog.review
-                    var entry = privateInboxDialog.selected
-                    return root.receiptAmount(r && r.ok ? r : entry)
-                }
+                text: root.receiptAmount(privateInboxDialog.selected)
                 color: root.primary
                 font.pixelSize: 24
                 font.weight: Font.DemiBold
-            }
-            Text {
-                objectName: "tokenReceiptDefinition"
-                Layout.fillWidth: true
-                visible: privateInboxDialog.selectedToken
-                text: visible ? "Token definition · " + privateInboxDialog.selected.tokenDefinition.slice(0,10) + "…" : ""
-                font.pixelSize: 11
-                color: root.secondary
                 wrapMode: Text.Wrap
             }
             FieldBusyIndicator {
@@ -14185,10 +14306,43 @@ Rectangle {
                 objectName: "receiptGasToggle"
                 Layout.fillWidth: true
                 visible: privateInboxDialog.selectedPosition.length > 0 && !privateInboxDialog.busy
-                    && !!privateInboxDialog.selected && privateInboxDialog.selected.status === "pending"
-                    && !privateInboxDialog.outcome
+                    && !!privateInboxDialog.selected && (privateInboxDialog.selectedToken ||
+                        (privateInboxDialog.selected.status === "pending" && !privateInboxDialog.outcome))
                 checkable: true
                 text: checked ? "Hide advanced details" : "Advanced details"
+            }
+            Text {
+                objectName: "privateReceiptExactTokenAmount"
+                Layout.fillWidth: true
+                visible: receiptGasToggle.checked && privateInboxDialog.selectedToken
+                text: !visible ? "" : (root.receiptTokenRaw(privateInboxDialog.selected) !== ""
+                    ? "Exact token amount · " + root.receiptTokenRaw(privateInboxDialog.selected) + " raw units"
+                    : "Exact token amount unavailable")
+                color: root.secondary
+                font.pixelSize: 12
+                wrapMode: Text.WrapAnywhere
+                textFormat: Text.PlainText
+            }
+            Text {
+                objectName: "tokenReceiptDefinition"
+                Layout.fillWidth: true
+                visible: receiptGasToggle.checked && privateInboxDialog.selectedToken
+                text: visible ? "Token definition · " + privateInboxDialog.selected.tokenDefinition
+                    + "\nProgram · " + privateInboxDialog.selected.tokenProgram : ""
+                font.pixelSize: 11
+                color: root.secondary
+                wrapMode: Text.WrapAnywhere
+                textFormat: Text.PlainText
+            }
+            Text {
+                objectName: "privateReceiptPrecisionWarning"
+                Layout.fillWidth: true
+                visible: privateInboxDialog.selectedToken && !root.receiptFungibleSymbol(privateInboxDialog.selected)
+                    && !receiptGasToggle.checked
+                text: "Display precision is unavailable. Open Advanced details to review the exact token amount before confirming."
+                color: fieldTheme.warning
+                font.pixelSize: 12
+                wrapMode: Text.Wrap
             }
             ColumnLayout {
                 visible: privateInboxDialog.selectedPosition.length > 0 && !privateInboxDialog.busy
@@ -14236,10 +14390,14 @@ Rectangle {
                 Text {
                     objectName: "privateReceiptReviewError"
                     Layout.fillWidth: true
-                    visible: !!privateInboxDialog.review && privateInboxDialog.review.ok === false
-                    text: privateInboxDialog.selectedToken
-                        ? "Could not review this token claim. Check that your private account holds this definition, is synced, and the public payer has enough native funds."
-                        : "Could not review this payment. Check that the public fee payer has enough funds and your private balance is synced."
+                    visible: privateInboxDialog.receiptReviewUnknown ||
+                        (!!privateInboxDialog.review && privateInboxDialog.review.ok === false)
+                    text: {
+                        var code = privateInboxDialog.review && privateInboxDialog.review.code
+                            ? privateInboxDialog.review.code : "receipt_review_unverified"
+                        return root.privateReceiptReviewFailureText(code, privateInboxDialog.receiptReviewUnknown)
+                            + (receiptGasToggle.checked ? "\n" + code : "")
+                    }
                     color: fieldTheme.error
                     wrapMode: Text.Wrap
                 }
@@ -14333,10 +14491,8 @@ Rectangle {
                         + "\nBuffer · " + privateInboxDialog.bufferPercent + "%"
                         + "\nReviewed reserve · " + root.formatBaseUnits(privateInboxDialog.review ? privateInboxDialog.review.reserveAtHead : "")
                         + "\nUnused reserve is refunded."
-                        + (privateInboxDialog.selectedToken && privateInboxDialog.review.tokenTrust ?
-                            "\nToken definition · " + privateInboxDialog.review.tokenDefinition
-                            + "\nProgram · " + privateInboxDialog.review.tokenProgram
-                            + "\nImage · " + privateInboxDialog.review.tokenTrust.image : "")
+                        + (privateInboxDialog.selectedToken && privateInboxDialog.review && privateInboxDialog.review.tokenTrust ?
+                            "\nImage · " + privateInboxDialog.review.tokenTrust.image : "")
                     textFormat: Text.PlainText
                     color: root.secondary
                     font.pixelSize: 11
@@ -14436,15 +14592,26 @@ Rectangle {
                     }
                 }
                 DialogActionButton {
+                    objectName: "privateReceiptRefreshReviewStatus"
+                    text: "Refresh receipt status"
+                    Layout.fillWidth: true
+                    visible: privateInboxDialog.selectedPosition.length > 0 && privateInboxDialog.receiptReviewUnknown
+                        && !!privateInboxDialog.selected && privateInboxDialog.selected.status === "pending"
+                    enabled: privateInboxDialog.matching && !privateInboxDialog.busy && !root.backgroundSyncBusy
+                        && !(root.backend && root.backend.privateInboxBusy)
+                    onClicked: root.refreshPrivateInbox()
+                }
+                DialogActionButton {
                     objectName: "privateReceiptCheckFeeButton"
                     Layout.fillWidth: true
                     visualRole: "primary"
                     text: "Check fee"
                     visible: privateInboxDialog.selectedPosition.length > 0 && !privateInboxDialog.busy
                         && !!privateInboxDialog.selected && privateInboxDialog.selected.status === "pending"
+                        && !privateInboxDialog.receiptReviewUnknown
                         && !(privateInboxDialog.review && privateInboxDialog.review.ok)
                         && !privateInboxDialog.outcome
-                    enabled: root.submissionEnabled && privateInboxDialog.payerId.length > 0 && privateInboxDialog.validBuffer
+                    enabled: root.submissionEnabled && !root.privateInboxCatchup && privateInboxDialog.payerId.length > 0 && privateInboxDialog.validBuffer
                         && root.privateInboxSnapshot && root.privateInboxSnapshot.listingAvailable !== false
                         && privateInboxDialog.matching && !(root.backend && root.backend.privateInboxBusy)
                     onClicked: root.backend.reviewPrivateReceipt(privateInboxDialog.expectedAccount,
@@ -14457,7 +14624,10 @@ Rectangle {
                     text: privateInboxDialog.selectedToken ? "Confirm token claim" : "Confirm claim"
                     visible: privateInboxDialog.currentReceiptReview
                     enabled: privateInboxDialog.matching && root.submissionEnabled && !privateInboxDialog.busy
-                        && privateInboxDialog.currentReceiptReview
+                        && !root.privateInboxCatchup && privateInboxDialog.currentReceiptReview
+                        && (!privateInboxDialog.selectedToken ||
+                            (root.receiptTokenRaw(privateInboxDialog.selected) !== "" &&
+                                (!!root.receiptFungibleSymbol(privateInboxDialog.selected) || receiptGasToggle.checked)))
                         && !(root.backend && root.backend.privateInboxBusy)
                     onClicked: {
                         privateInboxDialog.submissionHandoffTimedOut=false
@@ -14473,12 +14643,16 @@ Rectangle {
                 }
                 DialogActionButton {
                     objectName: "privateInboxRefresh"
-                    text: "Refresh"
+                    text: root.privateInboxCatchup ? "Sync" : "Refresh"
                     visible: !privateInboxDialog.selectedPosition.length
                     Layout.fillWidth: true
                     enabled: privateInboxDialog.matching && !privateInboxDialog.busy
-                        && !(root.backend && root.backend.privateInboxBusy)
-                    onClicked: root.refreshPrivateInbox()
+                        && !root.backgroundSyncBusy && !(root.backend && root.backend.privateInboxBusy)
+                    onClicked: {
+                        if (root.privateInboxCatchup && root.backend && root.backend.syncPrivateBalance)
+                            root.backend.syncPrivateBalance()
+                        else root.refreshPrivateInbox()
+                    }
                 }
             }
           }
@@ -17186,9 +17360,13 @@ Rectangle {
         readonly property var accounts:
             backend ? parse(backend.accountsJson, []) : []
 
-        readonly property string pendingSuffix:
-            !root.privacyMode && requests.length > 0
-            ? " (" + requests.length + ")" : ""
+        // This snapshot is validated and cleared on context changes by the
+        // backend. Grants in apps are not actionable connection requests.
+        readonly property int pendingRequestCount:
+            !root.privacyMode && root.walletState === "open" && inventoryReady && Array.isArray(requests)
+            ? requests.length : 0
+        readonly property string pendingRequestLabel:
+            pendingRequestCount + (pendingRequestCount === 1 ? " connection request" : " connection requests")
 
         readonly property var reviewedRequest: findRequest()
         readonly property var reviewedApp: findApp()
@@ -17590,34 +17768,46 @@ Rectangle {
                             Repeater {
                                 model: connectedAppsPanel.requests
 
-                                delegate: ColumnLayout {
+                                delegate: RowLayout {
+                                    id: pendingConnectionRow
+                                    objectName: "pendingConnectionRequestRow"
                                     required property var modelData
                                     Layout.fillWidth: true
-                                    spacing: 5
+                                    spacing: 12
 
-                                    ConnectionText {
-                                        text: connectedAppsPanel.safe(modelData.moduleName)
-                                        font.bold: true
-                                        color: root.cyan
+                                    ColumnLayout {
+                                        objectName: "pendingConnectionRequestIdentity"
+                                        Layout.fillWidth: true
+                                        Layout.minimumWidth: 0
+                                        spacing: 5
+
+                                        ConnectionText {
+                                            text: connectedAppsPanel.safe(pendingConnectionRow.modelData.moduleName)
+                                            font.bold: true
+                                            color: root.cyan
+                                        }
+
+                                        ConnectionText {
+                                            visible: connectedAppsPanel.advancedOpen || pendingConnectionRow.modelData.moduleInstance !== ""
+                                            text: "Instance: " + (pendingConnectionRow.modelData.moduleInstance === ""
+                                                ? "(default)" : connectedAppsPanel.safe(pendingConnectionRow.modelData.moduleInstance))
+                                            color: root.secondary
+                                        }
+
+                                        ConnectionText {
+                                            text: root.appPublisherStatus
+                                            color: root.secondary
+                                        }
                                     }
 
-                                    ConnectionText {
-                                        visible: connectedAppsPanel.advancedOpen || modelData.moduleInstance !== ""
-                                        text: "Instance: " + (modelData.moduleInstance === ""
-                                            ? "(default)" : connectedAppsPanel.safe(modelData.moduleInstance))
-                                        color: root.secondary
-                                    }
-
-                                    ConnectionText {
-                                        text: root.appPublisherStatus
-                                        color: root.secondary
-                                    }
-
-                                    FieldActionButton {
+                                    DialogActionButton {
                                         text: "Review request"
                                         objectName: "reviewConnectionRequestButton"
+                                        visualRole: "primary"
+                                        Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
+                                        Accessible.name: "Review connection request from " + connectedAppsPanel.safe(pendingConnectionRow.modelData.moduleName)
                                         enabled: !connectedAppsPanel.busy
-                                        onClicked: connectedAppsPanel.reviewRequest(modelData)
+                                        onClicked: connectedAppsPanel.reviewRequest(pendingConnectionRow.modelData)
                                     }
                                 }
                             }

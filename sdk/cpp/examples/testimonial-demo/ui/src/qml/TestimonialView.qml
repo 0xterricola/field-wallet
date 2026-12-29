@@ -83,6 +83,24 @@ Rectangle {
     readonly property bool busy: !!backend && backend.busy
     readonly property bool canChooseAccount: stage === "connected" || stage === "rejected"
     readonly property bool proposalLocked: !!backend && backend.proposalLocked
+    readonly property bool showCompose: canChooseAccount && !proposalLocked
+    readonly property string stageHeading: {
+        if (proposalLocked && (stage === "idle" || canChooseAccount))
+            return "Check proposal status"
+        switch (stage) {
+        case "idle": return "Connect your wallet"
+        case "awaiting_connection": return "Connection requested"
+        case "connected": return "Write a testimonial"
+        case "awaiting_approval": return "Awaiting wallet review"
+        case "publishing": return "Publishing"
+        case "submitted": return "Submitted"
+        case "included": return "Included"
+        case "published": return "Published"
+        case "rejected": return "Not published"
+        case "unknown": return "Outcome unknown"
+        default: return "Check status"
+        }
+    }
 
     function utf8Bytes(text) { return unescape(encodeURIComponent(text)).length }
     function shortId(id) { return id.length > 16 ? id.slice(0, 8) + "…" + id.slice(-8) : id }
@@ -143,6 +161,7 @@ Rectangle {
                 : control.primaryAction ? fieldTheme.textOnAccent : fieldTheme.text
             font.pixelSize: 13
             font.weight: Font.DemiBold
+            wrapMode: Text.Wrap
             horizontalAlignment: Text.AlignHCenter
             verticalAlignment: Text.AlignVCenter
         }
@@ -220,231 +239,404 @@ Rectangle {
         return "Field Wallet or the app refused: " + appState.error
     }
 
+    // No full-width form: the card fits the viewport in ordinary sizes.
+    // Only unusually short/narrow windows scroll, so controls stay reachable.
     Flickable {
+        id: viewport
+        objectName: "testimonialViewport"
         anchors.fill: parent
-        anchors.margins: 20
-        contentHeight: column.implicitHeight
+        contentWidth: width
+        contentHeight: Math.max(height, card.height + 32)
+        interactive: contentHeight > height
+        boundsBehavior: Flickable.StopAtBounds
         clip: true
 
-        ColumnLayout {
-            id: column
-            width: parent.width
-            spacing: 12
+        Rectangle {
+            id: card
+            objectName: "testimonialCard"
+            width: Math.min(620, Math.max(0, viewport.width - 32))
+            height: column.implicitHeight + 40
+            x: (viewport.width - width) / 2
+            y: (viewport.contentHeight - height) / 2
+            radius: 18
+            color: fieldTheme.dialog
+            border.color: fieldTheme.borderInteractive
+            border.width: 1
 
-            Text {
-                text: "Testimonial"
-                color: root.primary
-                font.pixelSize: 20
-                font.weight: Font.DemiBold
-            }
-            Text {
-                Layout.fillWidth: true
-                wrapMode: Text.Wrap
-                color: root.secondary
-                font.pixelSize: 11
-                text: "Sends your testimonial to Field Wallet for review. A proposal does not publish your text. "
-                    + "Only a confirmed, verified record is shown as published."
-            }
+            ColumnLayout {
+                id: column
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.margins: 20
+                spacing: 12
 
-            Text {
-                objectName: "stageText"
-                Layout.fillWidth: true
-                wrapMode: Text.Wrap
-                textFormat: Text.PlainText
-                color: root.stage === "published" ? fieldTheme.success
-                    : root.stage === "unknown" ? fieldTheme.warning : root.primary
-                font.pixelSize: 13
-                text: root.stageText
-            }
-            Text {
-                objectName: "idlStatusText"
-                Layout.fillWidth: true
-                visible: text.length > 0
-                wrapMode: Text.Wrap
-                textFormat: Text.PlainText
-                color: root.secondary
-                font.pixelSize: 11
-                text: root.idlStatusText
-            }
-            Text {
-                objectName: "errorText"
-                Layout.fillWidth: true
-                visible: text.length > 0
-                wrapMode: Text.Wrap
-                textFormat: Text.PlainText
-                // Amber when waiting on the user (lost reply, wallet closed),
-                // pink for refusals.
-                color: root.appState && ["proposal_outcome_unknown", "provider_not_ready",
-                        "wallet_not_open"].indexOf(root.appState.error) >= 0
-                    ? fieldTheme.warning : fieldTheme.error
-                font.pixelSize: 12
-                text: root.errorText
-            }
+                RowLayout {
+                    Layout.fillWidth: true
+                    Text {
+                        text: "Testimonial"
+                        color: root.primary
+                        font.pixelSize: 23
+                        font.weight: Font.DemiBold
+                    }
+                    Item { Layout.fillWidth: true }
+                    Rectangle {
+                        radius: 6
+                        color: fieldTheme.accentSoft
+                        border.color: fieldTheme.accentBorder
+                        implicitWidth: networkLabel.implicitWidth + 16
+                        implicitHeight: networkLabel.implicitHeight + 10
+                        Text {
+                            id: networkLabel
+                            anchors.centerIn: parent
+                            text: "LEZ testnet"
+                            color: fieldTheme.accent
+                            font.pixelSize: 11
+                        }
+                    }
+                }
+                Rectangle {
+                    Layout.fillWidth: true
+                    implicitHeight: 1
+                    color: root.line
+                }
 
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 8
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 6
+                    Text {
+                        objectName: "stageHeading"
+                        Layout.fillWidth: true
+                        text: root.stageHeading
+                        wrapMode: Text.Wrap
+                        font.pixelSize: 16
+                        font.weight: Font.DemiBold
+                        color: root.stage === "published" ? fieldTheme.success
+                            : root.stage === "unknown" || root.proposalLocked ? fieldTheme.warning : root.primary
+                    }
+                    Text {
+                        objectName: "stageText"
+                        Layout.fillWidth: true
+                        visible: root.stage !== "connected" || root.proposalLocked
+                        wrapMode: Text.Wrap
+                        textFormat: Text.PlainText
+                        color: root.stage === "published" ? fieldTheme.success
+                            : root.stage === "unknown" || root.proposalLocked ? fieldTheme.warning : root.secondary
+                        font.pixelSize: 13
+                        text: root.proposalLocked && (root.stage === "idle" || root.canChooseAccount)
+                            ? "The prior proposal is not confirmed. Refresh its status before continuing."
+                            : root.stageText
+                    }
+                    Text {
+                        objectName: "idlStatusText"
+                        Layout.fillWidth: true
+                        visible: text.length > 0
+                        wrapMode: Text.Wrap
+                        textFormat: Text.PlainText
+                        color: root.secondary
+                        font.pixelSize: 11
+                        text: root.idlStatusText
+                    }
+                    Text {
+                        objectName: "errorText"
+                        Layout.fillWidth: true
+                        visible: text.length > 0
+                        wrapMode: Text.Wrap
+                        textFormat: Text.PlainText
+                        color: root.appState && ["proposal_outcome_unknown", "provider_not_ready",
+                                "wallet_not_open"].indexOf(root.appState.error) >= 0
+                            ? fieldTheme.warning : fieldTheme.error
+                        font.pixelSize: 12
+                        text: root.errorText
+                    }
+                }
+
+                // Distinct status states expose only the exact existing
+                // read-only recovery actions; never show a resubmit action.
                 ActionButton {
                     objectName: "connectButton"
+                    Layout.fillWidth: true
                     primaryAction: true
-                    text: "Connect"
-                    visible: root.stage === "idle"
-                    enabled: !!root.backend && !root.busy
+                    text: "Connect Field Wallet"
+                    visible: root.stage === "idle" && !root.proposalLocked
+                    enabled: !!root.backend && !root.busy && !root.proposalLocked
                     onClicked: root.backend.connectApp()
                 }
                 ActionButton {
                     objectName: "checkConnectionButton"
+                    Layout.fillWidth: true
+                    primaryAction: true
                     text: "Check connection"
                     visible: root.stage === "awaiting_connection"
                     enabled: !!root.backend && !root.busy
                     onClicked: root.backend.refreshConnection()
                 }
-                ActionButton {
-                    objectName: "refreshAccountsButton"
-                    text: "Refresh accounts"
-                    visible: root.canChooseAccount
-                    enabled: !!root.backend && !root.busy
-                    onClicked: root.backend.loadAccounts()
+
+                ColumnLayout {
+                    objectName: "composeForm"
+                    Layout.fillWidth: true
+                    visible: root.showCompose
+                    spacing: 8
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Text {
+                            text: "Account"
+                            color: root.secondary
+                            font.pixelSize: 12
+                            font.weight: Font.DemiBold
+                        }
+                        Item { Layout.fillWidth: true }
+                        ActionButton {
+                            objectName: "refreshAccountsButton"
+                            padding: 7
+                            text: "Refresh accounts"
+                            enabled: !!root.backend && !root.busy
+                            onClicked: root.backend.loadAccounts()
+                        }
+                    }
+                    Text {
+                        objectName: "noAccountsText"
+                        Layout.fillWidth: true
+                        wrapMode: Text.Wrap
+                        visible: root.accounts.length === 0
+                        color: root.secondary
+                        font.pixelSize: 12
+                        text: "Grant a public account in Field Wallet, then refresh."
+                    }
+                    Flickable {
+                        id: accountViewport
+                        objectName: "testimonialAccountViewport"
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: Math.min(148, accountRows.implicitHeight)
+                        visible: root.accounts.length > 0
+                        contentWidth: width
+                        contentHeight: accountRows.implicitHeight
+                        interactive: contentHeight > height
+                        boundsBehavior: Flickable.StopAtBounds
+                        clip: true
+                        ScrollBar.vertical: ScrollBar {
+                            policy: accountViewport.interactive ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff
+                            contentItem: Rectangle {
+                                implicitWidth: 5
+                                radius: 3
+                                color: parent.pressed ? fieldTheme.accent : fieldTheme.borderInteractive
+                            }
+                        }
+                        ColumnLayout {
+                            id: accountRows
+                            width: accountViewport.width - (accountViewport.interactive ? 9 : 0)
+                            spacing: 6
+                            Repeater {
+                                objectName: "accountList"
+                                model: root.accounts
+                                delegate: RadioButton {
+                                    objectName: "account_" + modelData
+                                    required property string modelData
+                                    id: accountChoice
+                                    Layout.fillWidth: true
+                                    text: "Public account · " + root.shortId(root.base58FromAccountHex(modelData) || modelData)
+                                    hoverEnabled: true
+                                    padding: 10
+                                    implicitHeight: 42
+                                    background: Rectangle {
+                                        radius: 8
+                                        color: accountChoice.checked ? fieldTheme.accentSoft
+                                            : accountChoice.hovered && accountChoice.enabled ? fieldTheme.hover : fieldTheme.inset
+                                        border.width: accountChoice.activeFocus ? 2 : 1
+                                        border.color: accountChoice.activeFocus ? fieldTheme.focus
+                                            : accountChoice.checked ? fieldTheme.accentBorder : fieldTheme.borderStrong
+                                    }
+                                    indicator: Rectangle {
+                                        width: 18; height: 18; radius: 9
+                                        x: accountChoice.leftPadding; y: (accountChoice.height - height) / 2
+                                        color: fieldTheme.inset
+                                        border.color: accountChoice.checked ? fieldTheme.accent : fieldTheme.borderInteractive
+                                        Rectangle {
+                                            anchors.centerIn: parent
+                                            width: 8; height: 8; radius: 4
+                                            color: fieldTheme.accent
+                                            visible: accountChoice.checked
+                                        }
+                                    }
+                                    contentItem: Text {
+                                        text: accountChoice.text
+                                        color: accountChoice.enabled ? root.primary : fieldTheme.textMuted
+                                        leftPadding: 30
+                                        verticalAlignment: Text.AlignVCenter
+                                        font.pixelSize: 13
+                                        elide: Text.ElideMiddle
+                                    }
+                                    checked: modelData === root.selectedAccount
+                                    enabled: root.showCompose && !root.busy
+                                    onActiveFocusChanged: if (activeFocus) {
+                                        if (y < accountViewport.contentY)
+                                            accountViewport.contentY = y
+                                        else if (y + height > accountViewport.contentY + accountViewport.height)
+                                            accountViewport.contentY = y + height - accountViewport.height
+                                    }
+                                    onClicked: if (modelData !== root.selectedAccount)
+                                        root.backend.selectAccount(modelData)
+                                }
+                            }
+                        }
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Text { text: "Your testimonial"; color: root.secondary; font.pixelSize: 12; font.weight: Font.DemiBold }
+                        Item { Layout.fillWidth: true }
+                        Text {
+                            objectName: "textBytes"
+                            color: root.utf8Bytes(textInput.text) > 512 ? fieldTheme.error : root.secondary
+                            font.pixelSize: 10
+                            text: root.utf8Bytes(textInput.text) + " / 512 bytes"
+                        }
+                    }
+                    TextArea {
+                        id: textInput
+                        objectName: "textInput"
+                        hoverEnabled: true
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 112
+                        wrapMode: TextEdit.Wrap
+                        textFormat: TextEdit.PlainText
+                        placeholderText: "What did you build or try?"
+                        enabled: root.showCompose && !root.busy
+                        color: root.primary
+                        placeholderTextColor: root.secondary
+                        selectionColor: fieldTheme.selection
+                        selectedTextColor: fieldTheme.text
+                        padding: 12
+                        background: Rectangle {
+                            color: parent.enabled ? fieldTheme.inset : fieldTheme.muted
+                            radius: 8
+                            border.width: parent.activeFocus ? 2 : 1
+                            border.color: parent.activeFocus ? fieldTheme.focus
+                                : parent.hovered && parent.enabled ? fieldTheme.borderInteractive : root.line
+                        }
+                    }
+                    Text { text: "Username (optional)"; color: root.secondary; font.pixelSize: 12; font.weight: Font.DemiBold }
+                    TextField {
+                        id: usernameInput
+                        objectName: "usernameInput"
+                        hoverEnabled: true
+                        Layout.fillWidth: true
+                        placeholderText: "Publish without a username if left blank"
+                        enabled: root.showCompose && !root.busy
+                        color: root.primary
+                        placeholderTextColor: root.secondary
+                        selectionColor: fieldTheme.selection
+                        selectedTextColor: fieldTheme.text
+                        padding: 12
+                        background: Rectangle {
+                            color: parent.enabled ? fieldTheme.inset : fieldTheme.muted
+                            radius: 8
+                            border.width: parent.activeFocus ? 2 : 1
+                            border.color: parent.activeFocus ? fieldTheme.focus
+                                : parent.hovered && parent.enabled ? fieldTheme.borderInteractive : root.line
+                        }
+                    }
+                    Text {
+                        objectName: "proposeBlockerText"
+                        Layout.fillWidth: true
+                        visible: root.showCompose && text.length > 0 && text !== "Write the testimonial text."
+                        wrapMode: Text.Wrap
+                        color: root.secondary
+                        font.pixelSize: 11
+                        text: root.proposeBlocker
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        wrapMode: Text.Wrap
+                        color: root.secondary
+                        font.pixelSize: 11
+                        text: "Review the instruction and network fee in Field Wallet before publishing."
+                    }
+                    ActionButton {
+                        primaryAction: true
+                        objectName: "proposeButton"
+                        Layout.fillWidth: true
+                        text: "Review in Field Wallet"
+                        enabled: !!root.backend && root.showCompose && !root.busy && !root.proposalLocked &&
+                            root.proposeBlocker === ""
+                        onClicked: root.backend.propose(textInput.text, usernameInput.text)
+                    }
+                }
+
+                // Keep the selected account visible as a compact, noneditable
+                // identity on pending or terminal states. The hidden form
+                // remains instantiated so rejection never discards its draft.
+                RowLayout {
+                    Layout.fillWidth: true
+                    visible: !root.showCompose && root.selectedAccount !== "" && root.stage !== "idle"
+                    Text {
+                        text: "Account"
+                        color: root.secondary
+                        font.pixelSize: 12
+                    }
+                    Text {
+                        objectName: "statusAccount"
+                        Layout.fillWidth: true
+                        horizontalAlignment: Text.AlignRight
+                        text: "Public · " + root.shortId(root.base58FromAccountHex(root.selectedAccount) || root.selectedAccount)
+                        color: root.primary
+                        font.pixelSize: 12
+                        elide: Text.ElideMiddle
+                    }
                 }
                 ActionButton {
                     objectName: "refreshStatusButton"
+                    Layout.fillWidth: true
+                    primaryAction: true
                     text: root.stage === "unknown" && root.appState && root.appState.requestId === ""
-                        ? "Check original proposal" : root.stage === "awaiting_approval" && root.appState && root.appState.idlStatus !== "attached"
+                        ? "Check original proposal" : root.stage === "awaiting_approval" && root.appState && typeof root.appState.idlStatus === "string" && root.appState.idlStatus !== "attached" && root.appState.idlStatus !== "none"
                         ? "Retry IDL check" : "Refresh status"
                     visible: root.appState && (root.stage === "unknown" || root.appState.requestId !== "") &&
-                        root.stage !== "idle" && root.stage !== "awaiting_connection"
+                        root.stage !== "idle" && root.stage !== "awaiting_connection" && !root.showCompose
                     enabled: !!root.backend && !root.busy
                     onClicked: root.backend.refreshStatus()
                 }
                 ActionButton {
                     objectName: "refreshStateButton"
+                    Layout.fillWidth: true
                     text: "Refresh"
                     visible: root.proposalLocked
                     enabled: !!root.backend && !root.busy
                     onClicked: root.backend.refreshState()
                 }
-            }
-
-            Text {
-                text: "Account"
-                color: root.secondary
-                font.pixelSize: 11
-                visible: root.canChooseAccount || root.selectedAccount !== ""
-            }
-            Text {
-                objectName: "noAccountsText"
-                Layout.fillWidth: true
-                wrapMode: Text.Wrap
-                visible: root.canChooseAccount && root.accounts.length === 0
-                color: root.secondary
-                font.pixelSize: 11
-                text: "No public account is authorized for this app. Grant one in Field Wallet, then refresh."
-            }
-            Repeater {
-                objectName: "accountList"
-                model: root.accounts
-                delegate: RadioButton {
-                    objectName: "account_" + modelData
-                    required property string modelData
-                    id: accountChoice
-                    text: "Public account · " + root.shortId(root.base58FromAccountHex(modelData) || modelData)
-                    hoverEnabled: true
-                    indicator: Rectangle {
-                        width: 19; height: 19; radius: 10
-                        x: 2; y: (accountChoice.height - height) / 2
-                        color: accountChoice.hovered && accountChoice.enabled ? fieldTheme.hover : fieldTheme.inset
-                        border.width: accountChoice.activeFocus ? 2 : 1
-                        border.color: accountChoice.activeFocus ? fieldTheme.focus
-                            : accountChoice.checked ? fieldTheme.accent : root.line
-                        Rectangle {
-                            anchors.centerIn: parent
-                            width: 9; height: 9; radius: 5
-                            color: fieldTheme.accent
-                            visible: accountChoice.checked
+                RowLayout {
+                    Layout.fillWidth: true
+                    visible: root.busy
+                    spacing: 8
+                    Item { Layout.fillWidth: true }
+                    BusyIndicator {
+                        objectName: "testimonialBusy"
+                        running: root.busy
+                        implicitWidth: 30
+                        implicitHeight: 30
+                        contentItem: Item {
+                            implicitWidth: 26; implicitHeight: 26
+                            Rectangle {
+                                anchors.centerIn: parent
+                                width: 21; height: 21; radius: 11
+                                color: "transparent"
+                                border.width: 2; border.color: fieldTheme.accentBorder
+                                Rectangle {
+                                    width: 5; height: 5; radius: 3
+                                    anchors.horizontalCenter: parent.horizontalCenter
+                                    anchors.top: parent.top
+                                    color: fieldTheme.accent
+                                }
+                                RotationAnimator on rotation {
+                                    from: 0; to: 360; duration: 850
+                                    loops: Animation.Infinite; running: root.busy
+                                }
+                            }
                         }
                     }
-                    contentItem: Text {
-                        text: accountChoice.text
-                        color: accountChoice.enabled ? root.primary : fieldTheme.textMuted
-                        leftPadding: 31
-                        verticalAlignment: Text.AlignVCenter
-                    }
-                    checked: modelData === root.selectedAccount
-                    enabled: root.canChooseAccount && !root.busy
-                    onClicked: if (modelData !== root.selectedAccount)
-                        root.backend.selectAccount(modelData)
+                    Text { text: "Working…"; color: root.secondary; font.pixelSize: 12 }
+                    Item { Layout.fillWidth: true }
                 }
-            }
-
-            Text { text: "Testimonial"; color: root.secondary; font.pixelSize: 11 }
-            TextArea {
-                id: textInput
-                objectName: "textInput"
-                hoverEnabled: true
-                Layout.fillWidth: true
-                Layout.preferredHeight: 110
-                wrapMode: TextEdit.Wrap
-                textFormat: TextEdit.PlainText
-                placeholderText: "What did you build or try?"
-                enabled: (root.stage === "idle" || root.stage === "awaiting_connection" || root.canChooseAccount) && !root.busy
-                color: root.primary
-                placeholderTextColor: root.secondary
-                selectionColor: fieldTheme.selection
-                selectedTextColor: fieldTheme.text
-                background: Rectangle {
-                    color: parent.enabled ? fieldTheme.inset : fieldTheme.muted
-                    radius: 7
-                    border.width: parent.activeFocus ? 2 : 1
-                    border.color: parent.activeFocus ? fieldTheme.focus
-                        : parent.hovered && parent.enabled ? fieldTheme.borderInteractive : root.line
-                }
-            }
-            Text {
-                objectName: "textBytes"
-                color: root.utf8Bytes(textInput.text) > 512 ? fieldTheme.error : root.secondary
-                font.pixelSize: 10
-                text: root.utf8Bytes(textInput.text) + " / 512 bytes"
-            }
-
-            Text { text: "Username (optional)"; color: root.secondary; font.pixelSize: 11 }
-            TextField {
-                id: usernameInput
-                objectName: "usernameInput"
-                hoverEnabled: true
-                Layout.fillWidth: true
-                placeholderText: "Leave empty to publish without a username"
-                enabled: (root.stage === "idle" || root.stage === "awaiting_connection" || root.canChooseAccount) && !root.busy
-                color: root.primary
-                placeholderTextColor: root.secondary
-                selectionColor: fieldTheme.selection
-                selectedTextColor: fieldTheme.text
-                background: Rectangle {
-                    color: parent.enabled ? fieldTheme.inset : fieldTheme.muted
-                    radius: 7
-                    border.width: parent.activeFocus ? 2 : 1
-                    border.color: parent.activeFocus ? fieldTheme.focus
-                        : parent.hovered && parent.enabled ? fieldTheme.borderInteractive : root.line
-                }
-            }
-
-            ActionButton {
-                primaryAction: true
-                objectName: "proposeButton"
-                Layout.fillWidth: true
-                text: "Propose to Field Wallet"
-                visible: root.canChooseAccount
-                enabled: !!root.backend && !root.busy && !root.proposalLocked &&
-                    root.proposeBlocker === ""
-                onClicked: root.backend.propose(textInput.text, usernameInput.text)
-            }
-            Text {
-                objectName: "proposeBlockerText"
-                Layout.fillWidth: true
-                visible: root.canChooseAccount && text.length > 0
-                wrapMode: Text.Wrap
-                color: root.secondary
-                font.pixelSize: 11
-                text: root.proposeBlocker
             }
         }
     }

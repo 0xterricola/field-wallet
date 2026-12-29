@@ -17,6 +17,7 @@
 #include "private_recipient_keys.h"
 
 #include "private_inbox.h"
+#include "receipt_review_snapshot.h"
 #include <core_ffi.h>
 #include "official_compat/lez_core_ffi_marshalling.h"
 #include "owned_rust_ffi_bridge.h"
@@ -80,6 +81,7 @@ struct TransferReply {
     std::string payload;
     bool attempted=false; // true once dispatch is possible (or an unsigned FFI operation is entered)
     bool session_usable=false; // false means further signing is blocked
+    std::string refusal; // fixed receipt pre-dispatch stage only, never raw wallet error
 };
 
 // The C ABI invokes this exactly once, synchronously, only after Rust has
@@ -327,6 +329,10 @@ public:
     };
     std::optional<DisplayPublicSnapshot> displayPublicAccounts(const std::vector<std::string>& ids){
         std::lock_guard guard(mutex_);
+        return displayPublicAccountsLocked(ids);
+    }
+private:
+    std::optional<DisplayPublicSnapshot> displayPublicAccountsLocked(const std::vector<std::string>& ids){
         if(!leaseUsableLocked()||ids.empty()||ids.size()>24)return {};
         std::vector<FfiBytes32> raw_ids(ids.size());
         static_assert(sizeof(FfiBytes32)==32);
@@ -354,6 +360,7 @@ public:
         return DisplayPublicSnapshot{height,hash,std::move(result)};
     }
 
+public:
     std::optional<std::pair<uint64_t,std::string>> displayHeadIdentity() {
         std::lock_guard guard(mutex_);
         if(!leaseUsableLocked())return std::nullopt;
@@ -442,11 +449,13 @@ public:
     bool tokenReceiptRuntimeAvailable() {
         std::lock_guard guard(mutex_);return tokenReceiptRuntimeAvailableLocked();
     }
-    std::optional<nlohmann::json> tokenReceiptContext(const NativePendingCredit& credit,const std::string& payer) {
+    std::optional<nlohmann::json> tokenReceiptContext(const NativePendingCredit& credit,const std::string& payer,std::string* refusal=nullptr) {
         std::lock_guard guard(mutex_);
-        if(!tokenReceiptRuntimeAvailableLocked())return std::nullopt;
-        auto obs=observeTokenReceiptLocked(credit,payer);
-        return obs?std::optional(obs->terms):std::nullopt;
+        receipt_observation_.reset();
+        std::string stage="token_receipt_context_unverified";
+        if(tokenReceiptRuntimeAvailableLocked()) receipt_observation_=observeTokenReceiptLocked(credit,payer,stage);
+        if(refusal)*refusal=stage;
+        return receipt_observation_?std::optional(receipt_observation_->terms):std::nullopt;
     }
     Result<bool> pendingPositionPresent(uint64_t position) {
         std::lock_guard guard(mutex_);
@@ -468,16 +477,23 @@ public:
         std::lock_guard guard(mutex_);
         using namespace marshalling;
         auto failed=[&](FfiOperationError e,const std::string& why){
-            return TransferReply{e,transferResultToJson(nullptr,why),false,handle_&&!poisoned_};
+            return TransferReply{e,transferResultToJson(nullptr,why),false,handle_&&!poisoned_,why};
         };
         if(!handle_||poisoned_||restore_allowed_||!leaseUsableLocked())
             return failed(FfiOperationError_WalletNotInitialized,"wallet_session_unavailable");
         if(expected.token()&&!tokenReceiptRuntimeAvailableLocked())
             return failed(FfiOperationError_NotSupported,"token_receipt_message_binding_unavailable");
-        const auto pending=pendingNativeCreditsLocked(expected.token());
-        if(!pending.ok())return failed(pending.error,"pending_list_unavailable");
-        if(std::count(pending.value.begin(),pending.value.end(),expected)!=1)
-            return failed(FfiOperationError_InvalidArgument,"pending_credit_changed");
+        // For tokens the module already fetched the exact credit, and Rust
+        // re-fetches its exact selected position/object immediately before
+        // execution. Repeating whole-history publication scans here adds no
+        // binding. Native retains its existing path.
+        auto observed=field::takeReceiptObservation(receipt_observation_,expected,payer_hex,token_context,scope_hash_,zone_);
+        if(!expected.token()){
+            const auto pending=pendingNativeCreditsLocked(false);
+            if(!pending.ok())return failed(pending.error,"pending_list_unavailable");
+            if(std::count(pending.value.begin(),pending.value.end(),expected)!=1)
+                return failed(FfiOperationError_InvalidArgument,"pending_credit_changed");
+        }
         FfiBytes32 payer{};
         if(!hexToBytes32(payer_hex,&payer))
             return failed(FfiOperationError_InvalidArgument,"invalid_fee_payer");
@@ -487,16 +503,18 @@ public:
            !params.payer_is_public||std::memcmp(params.payer.data,payer.data,32)!=0||
            (!dry_run&&(!params.has_gas_limit||!params.has_max_fee)))
             return failed(FfiOperationError_InvalidArgument,"invalid_receipt_fee_terms");
-        std::optional<TokenReceiptObservation> observed;
-        std::vector<uint8_t> packed;
         if(expected.token()){
-            observed=observeTokenReceiptLocked(expected,payer_hex);
-            if(!observed||observed->terms!=token_context)
+            if(!observed)
                 return failed(FfiOperationError_InvalidArgument,"token_receipt_context_changed");
-            OwnedPrivateObservation tmp;tmp.elf=observed->elf;
-            auto catalog=ownedPrivateCatalogLocked(tmp);
-            if(!catalog)return failed(FfiOperationError_InvalidArgument,"token_receipt_catalog_unavailable");
-            packed=std::move(*catalog);
+            // Packed bytes are derived from the exact canonical ELF and pinned
+            // image only, never from a caller. Fresh on-chain artifact bytes
+            // are checked at each observation, including after every new head.
+            if(receipt_packed_.empty()){
+                OwnedPrivateObservation tmp;tmp.elf=observed->elf;
+                auto catalog=ownedPrivateCatalogLocked(tmp);
+                if(!catalog)return failed(FfiOperationError_InvalidArgument,"token_receipt_catalog_unavailable");
+                receipt_packed_=std::move(*catalog);
+            }
         }
         FieldExactReceiptRequest request{};
         request.position=expected.position;request.dry_run=dry_run;
@@ -518,7 +536,7 @@ public:
             std::memcpy(request.from_program,program.data,32);std::memcpy(request.to_program,program.data,32);
             std::memcpy(request.definition,definition.data,32);std::memcpy(request.image,image.data,32);
             std::memcpy(bytes.data()+1,definition.data,32);
-            request.packed_program=packed.data();request.packed_program_len=packed.size();
+            request.packed_program=receipt_packed_.data();request.packed_program_len=receipt_packed_.size();
             for(unsigned n=0;n<16;++n)bytes[33+n]=request.amount[n]=uint8_t(*amount>>(8*n));
             if(programArtifactSha256(bytes)!=expected.message_hash)
                 return failed(FfiOperationError_InvalidArgument,"token_receipt_message_changed");
@@ -532,15 +550,24 @@ public:
             request.gas=params.gas_limit+field::kPrivateVerifyGas;
             std::memcpy(request.max_fee,params.max_fee.data,16);
         }
-        if(observed){FfiFeeState latest{};if(rust::feeState(handle_,&latest)!=FfiOperationError_Success||
-            feeStateToJson(latest)!=feeStateToJson(observed->fee_state)||!ownedPrivateSyncLocked(latest))
-            return failed(FfiOperationError_InvalidArgument,"token_receipt_head_changed");}
+        if(expected.token()&&!receiptObservationCurrentLocked(*observed))
+            return failed(FfiOperationError_InvalidArgument,"token_receipt_head_changed");
         FieldSendResult raw{};
         const auto transport=field_session_receive_exact(handle_,&request,&raw);
         const auto code=rust::stockCode(transport,raw);
         rust::SendView view(raw);
         if(transport==FIELD_SESSION_POISONED||!leaseUsableLocked())poisoned_=true;
-        return {code,rust::transferJson(view,code,"native receipt: wallet FFI error "),true,!poisoned_};
+        const auto payload=rust::transferJson(view,code,"native receipt: wallet FFI error ");
+        // Only a successfully returned unsigned report can certify no
+        // submission here. A malformed/failed ABI remains indeterminate.
+        if(expected.token()&&dry_run&&code==FfiOperationError_Success&&raw.is_dry_run&&!raw.has_hash&&!poisoned_){
+            const auto j=nlohmann::json::parse(payload,nullptr,false);
+            if(j.is_object()&&j.contains("dry_run")&&j["dry_run"].is_object()&&
+                (j["dry_run"].value("fee_state",nlohmann::json{})!=feeStateToJson(observed->fee_state)||
+                !receiptObservationCurrentLocked(*observed)))
+                return failed(FfiOperationError_InvalidArgument,"token_receipt_head_changed");
+        }
+        return {code,payload,true,!poisoned_};
 
     }
 
@@ -845,9 +872,21 @@ private:
         nlohmann::json terms;
         std::vector<uint8_t> elf;
         FfiFeeState fee_state{};
+        NativePendingCredit credit;
+        std::string payer;
+        uint64_t height=0;
+        uint8_t head[32]{};
     };
+    bool receiptObservationCurrentLocked(const TokenReceiptObservation& obs){
+        FfiFeeState now{};uint64_t height=0,synced=0;uint8_t head[32]{};
+        return leaseUsableLocked()&&!poisoned_&&!restore_allowed_&&
+            rust::feeState(handle_,&now)==FfiOperationError_Success&&
+            marshalling::feeStateToJson(now)==marshalling::feeStateToJson(obs.fee_state)&&
+            field_session_head_identity(handle_,&height,&head)==FIELD_SESSION_SUCCESS&&height==obs.height&&
+            std::memcmp(head,obs.head,32)==0&&rust::synced(handle_,&synced)==FfiOperationError_Success&&synced==height;
+    }
     std::optional<TokenReceiptObservation> observeTokenReceiptLocked(
-        const NativePendingCredit& credit,const std::string& payer_hex) {
+        const NativePendingCredit& credit,const std::string& payer_hex,std::string& refusal) {
         using namespace marshalling;
         if(!handle_||poisoned_||restore_allowed_||!leaseUsableLocked()||!credit.token()||
             zone_!=kTokenDeployment.zone||credit.program!=kTokenDeployment.program||
@@ -857,13 +896,13 @@ private:
         struct EndpointFree{char* p;~EndpointFree(){field_session_free_string(p);}} free_ep{ep};
         const std::string endpoint(ep);
         if(!receiptEndpointPinned(zone_,endpoint.ends_with('/')?endpoint.substr(0,endpoint.size()-1):endpoint))return std::nullopt;
-        const auto listing=pendingNativeCreditsLocked(true);
-        if(!listing.ok()||std::count(listing.value.begin(),listing.value.end(),credit)!=1)return std::nullopt;
         FfiBytes32 recipient{},payer{},program{},definition{},zero{};
         if(!hexToBytes32(credit.recipient,&recipient)||!hexToBytes32(payer_hex,&payer)||
             !hexToBytes32(credit.program,&program)||!hexToBytes32(credit.definition,&definition))return std::nullopt;
         FfiFeeState before{};
+        refusal="token_receipt_sync_stale";
         if(rust::feeState(handle_,&before)!=FfiOperationError_Success||!ownedPrivateSyncLocked(before))return std::nullopt;
+        refusal="token_receipt_payer_unverified";
         FfiAccountList accounts{};
         if(rust::listAccounts(handle_,&accounts)!=FfiOperationError_Success)return std::nullopt;
         struct FreeList{FfiAccountList* p;~FreeList(){rust::freeAccounts(p);}} free_list{&accounts};
@@ -877,25 +916,48 @@ private:
         if(!correct||recipient_count!=1||payer_count!=1||
            rust::initialKey(handle_,&payer,&key)!=FfiOperationError_Success||
            key.key_type!=FfiKeyType_Schnorr)return std::nullopt;
-        const auto read=[&](std::string_view address){return ownedPrivatePublicReadLocked(address);};
+        // The batch API returns fresh untruncated accounts only if the
+        // sequencer head identity is identical before and after concurrent
+        // reads. Use exact public artifact bytes (not display evidence cache)
+        // and re-run the entire canonical trust verifier at this same head.
+        // A missing/malformed/oversized account fails closed.
+        refusal="token_receipt_artifact_unverified";
+        const auto pin=activeProgramRegistryPin();
+        std::vector<std::string> ids{std::string(pin.program),credit.program};
+        for(auto id:kTokenSegments)ids.emplace_back(id);
+        const auto snapshot=displayPublicAccountsLocked(ids);
+        if(!snapshot||snapshot->accounts.size()!=ids.size())return std::nullopt;
+        refusal="token_receipt_head_changed";
+        if(snapshot->height!=before.height)return std::nullopt;
+        refusal="token_receipt_artifact_unverified";
+        const auto read=[&](std::string_view address)->std::optional<std::string>{
+            auto found=snapshot->accounts.find(std::string(address));
+            return found==snapshot->accounts.end()?std::nullopt:std::optional(found->second);
+        };
         const auto current=[&](){return handle_&&!poisoned_&&!restore_allowed_&&leaseUsableLocked();};
         const auto attestation=token_review::verifyCanonicalTokenTrust(zone_,credit.program,read,current);
         if(!attestation||!tokenDeploymentHeaderImmutable(attestation->lookup.target_header_hex).has_value())return std::nullopt;
         std::vector<uint8_t> elf;
         if(!hexToBytes(attestation->elf_hex,elf,static_cast<int>(kTokenDeployment.user_elf_size))||
             programArtifactSha256(elf)!=kTokenDeployment.user_elf_sha256)return std::nullopt;
+        refusal="token_receipt_holding_unverified";
         const auto holder=ownedPrivateActorLocked(recipient,program,false);
-        const auto payer_state=ownedPrivateActorLocked(payer,zero,true,true);
         const auto def=ownedPrivateActorLocked(definition,program,true);
-        if(!holder||!payer_state||!def||!decodeTokenDefinition(def->data,TokenDefinitionLayout::ActorV04))return std::nullopt;
+        if(!holder||!def||!decodeTokenDefinition(def->data,TokenDefinitionLayout::ActorV04))return std::nullopt;
         const auto expected=tokenReceiptExpectedBalance(credit,holder->data);
         const auto holding=decodeTokenHolding(holder->data,TokenHoldingLayout::ActorV04);
         if(!expected||!holding)return std::nullopt;
+        refusal="token_receipt_payer_unverified";
+        const auto payer_state=ownedPrivateActorLocked(payer,zero,true,true);
         FfiU128 native{};FfiFeeState after{};
-        if(rust::balance(handle_,&payer,true,&native.data)!=FfiOperationError_Success||
-           rust::feeState(handle_,&after)!=FfiOperationError_Success||
-           feeStateToJson(before)!=feeStateToJson(after)||!ownedPrivateSyncLocked(after)||!current())return std::nullopt;
-        return TokenReceiptObservation{{
+        if(!payer_state||rust::balance(handle_,&payer,true,&native.data)!=FfiOperationError_Success)return std::nullopt;
+        refusal="token_receipt_head_changed";
+        uint64_t height=0;uint8_t head[32]{};
+        if(rust::feeState(handle_,&after)!=FfiOperationError_Success||
+           feeStateToJson(before)!=feeStateToJson(after)||!ownedPrivateSyncLocked(after)||!current()||
+           field_session_head_identity(handle_,&height,&head)!=FIELD_SESSION_SUCCESS||height!=snapshot->height||
+           bytesToHex(head,32)!=snapshot->hash)return std::nullopt;
+        TokenReceiptObservation out{{
             {"scopeHash",scope_hash_},{"zone",zone_},{"position",std::to_string(credit.position)},
             {"recipient",credit.recipient},{"sender",credit.sender},{"program",credit.program},
             {"definition",credit.definition},{"amount",credit.amount},{"messageHash",credit.message_hash},
@@ -904,7 +966,10 @@ private:
             {"definitionState",programArtifactSha256(def->data)},{"balanceBefore",tokenQuantityDecimal(holding->quantity_le)},
             {"balanceAfter",*expected},{"payer",payer_hex},{"payerNonce",payer_state->nonce},
             {"payerBalance",u128LeToDecimal(native.data)},{"trust",token_review::tokenTrustJson(attestation->trust,zone_,credit.program)}},
-            std::move(elf),after};
+            std::move(elf),after,credit,payer_hex,height,{}};
+        std::memcpy(out.head,head,32);
+        refusal.clear();
+        return out;
     }
 
     std::optional<OwnedPrivateObservation> observeOwnedPrivateLocked(
@@ -1479,6 +1544,7 @@ private:
         restore_allowed_=false;
         poisoned_=false;
         scope_hash_.clear();zone_.clear();storage_dir_.clear();
+        receipt_observation_.reset();receipt_packed_.clear();
         if (claimed_) { claimed_=false; process_owner_.store(false); }
     }
 
@@ -1490,6 +1556,8 @@ private:
     bool restore_allowed_=false;
     std::string scope_hash_,zone_;
     std::filesystem::path storage_dir_;
+    std::optional<TokenReceiptObservation> receipt_observation_;
+    std::vector<uint8_t> receipt_packed_;
 };
 #include "official_lez_token_receive_session_impl.h"
 #include "official_lez_associated_session_impl.h"

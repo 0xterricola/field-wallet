@@ -45,7 +45,7 @@ public:
     }
     Result<std::vector<NativePendingCredit>> pendingPrivateCredits(){return session_.pendingPrivateCredits();}
     bool tokenReceiptRuntimeAvailable(){return session_.tokenReceiptRuntimeAvailable();}
-    std::optional<nlohmann::json> tokenReceiptContext(const NativePendingCredit& credit,const std::string& payer){return session_.tokenReceiptContext(credit,payer);}
+    std::optional<nlohmann::json> tokenReceiptContext(const NativePendingCredit& credit,const std::string& payer,std::string* refusal=nullptr){return session_.tokenReceiptContext(credit,payer,refusal);}
     Result<bool> pendingPositionPresent(uint64_t position){return session_.pendingPositionPresent(position);}
     TransferReply receivePrivateCredit(const NativePendingCredit& credit,const std::string& payer,const std::string& params,bool dry,const nlohmann::json& context={}){
         return session_.receivePrivateCredit(credit,payer,params,dry,context);

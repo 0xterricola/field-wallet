@@ -210,6 +210,10 @@ private:
     QTimer* m_autoSyncTimer = nullptr;
     quint64 m_autoSyncGeneration = 0;
     int m_autoSyncFailures = 0;
+    // Saved progress only; reset on a new selected scope. Never makes balances fresh.
+    qint64 m_privateCatchupCursor = -1;
+    bool m_privateScanUnverified = false;
+    void resetPrivateCatchup();
     bool m_autoSyncInFlight = false;
     bool m_autoSyncAwaitingStatus = false;
     bool m_foregroundActive = false;
@@ -287,6 +291,10 @@ private:
                                        QString zone, unsigned waits = 0);
     void invalidatePrivateInboxSyncRefresh();
     quint64 m_privateReceiptGeneration = 0;
+    // A lost/unverified quote response cannot authorize another quote until
+    // the exclusive Core Inbox read proves this exact credit is pending.
+    QHash<QString,QJsonObject> m_unverifiedReceiptReviews;
+    QString privateReceiptReviewKey(const QString& account,const QString& position) const;
     bool privateInboxContext(const QString& account) const;
     void invalidatePrivateInbox();
     void receiptOperation(QString account, QString position, QString digest, bool claim);

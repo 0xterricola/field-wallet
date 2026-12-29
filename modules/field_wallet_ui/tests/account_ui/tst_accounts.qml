@@ -644,6 +644,40 @@ Item {
             }
         }
 
+        function test_pendingConnectionReviewIsPrimaryRightAlignedAndStillExplicit() {
+            var originalWidth=fixture.width
+            fixture.width=480
+            var panel=openConnectionTestPanel()
+            try {
+                var row=findChild(panel,"pendingConnectionRequestRow")
+                var identity=findChild(row,"pendingConnectionRequestIdentity")
+                var review=findChild(row,"reviewConnectionRequestButton")
+                var refresh=findChild(panel,"refreshConnectionsButton")
+                var advanced=findChild(panel,"connectionAdvancedToggle")
+                tryVerify(function(){return row.width>0 && review.width>0
+                    && Math.abs(review.x+review.width-row.width)<2 && identity.x+identity.width<=review.x})
+                compare(review.visualRole,"primary")
+                compare(review.background.color,Qt.color("#52D2F1"))
+                compare(review.contentItem.color,Qt.color("#060B15"))
+                verify(refresh.background.color!==review.background.color && advanced.visualRole==="secondary")
+                fakeBackend.connectionBusy=true
+                tryVerify(function(){return !review.enabled})
+                compare(review.background.color,Qt.color("#172C43"))
+                verify(!refresh.enabled)
+                fakeBackend.connectionBusy=false
+                tryVerify(function(){return review.enabled})
+                review.forceActiveFocus()
+                keyClick(Qt.Key_Space)
+                tryCompare(panel,"reviewAction","request")
+                compare(fakeBackend.connectionActionCount,0)
+                verify(!findChild(panel,"approveConnectionButton").enabled)
+            } finally {
+                panel.closePanel()
+                fakeBackend.connectionBusy=false
+                fixture.width=originalWidth
+            }
+        }
+
         function test_connectionCompactViewportKeepsFooterAndScrollsFinalCard() {
             var originalWidth = fixture.width, originalHeight = fixture.height
             var originalAccounts = fakeBackend.accountsJson
@@ -1838,6 +1872,58 @@ Item {
             }
         }
 
+        function test_walletConnectionRequestAttentionIsActionableAndScoped() {
+            var selector=findChild(view,"activeWalletSelector"), menu=findChild(view,"walletMenu")
+            var badge=findChild(selector,"walletConnectionRequestBadge")
+            var label=findChild(selector,"walletConnectionRequestBadgeText")
+            var row=findChild(menu,"connectedAppsButton")
+            var requestsButton=findChild(view,"pendingProviderApprovalButton")
+            var oldWidth=fixture.width, oldSnapshot=fakeBackend.connectionSnapshotJson, oldApprovals=fakeBackend.approvalTransactionsJson
+            var snapshot={ok:true,walletScope:fakeBackend.storagePath,zoneId:"a".repeat(64),
+                generation:"1",sessionId:"c".repeat(32),requests:[],
+                apps:[{moduleName:"ExistingApp",moduleInstance:"1",grants:[{accountId:zerosId,accountKind:"public",
+                    capabilities:["account.identity.read"]}]}]}
+            try {
+                fakeBackend.approvalTransactionsJson="[]"
+                fakeBackend.connectionSnapshotJson=JSON.stringify(snapshot)
+                verify(!badge.visible && !row.requestAttention)
+                compare(row.text,"Connected apps")
+                snapshot.requests=[{requestId:"b".repeat(32),moduleName:"Testimonial",moduleInstance:"",
+                    capabilities:["account.identity.read"]}]
+                fakeBackend.connectionSnapshotJson=JSON.stringify(snapshot)
+                tryVerify(function(){return badge.visible && row.requestAttention})
+                compare(label.text,"1 request")
+                compare(selector.background.border.color,Qt.color("#52D2F1"))
+                verify(row.text.indexOf("1 connection request")>=0)
+                verify(!requestsButton.pending) // transaction proposals are separate
+                fixture.width=660
+                revealInWallet(selector)
+                tryVerify(function(){return badge.width > 0 && badge.x+badge.width <= selector.contentItem.width})
+                mouseClick(selector);tryCompare(menu,"opened",true)
+                verify(row.requestAttention)
+                row.highlighted=true
+                compare(row.background.color,Qt.color("#203850"))
+                row.highlighted=false
+                menu.close();tryCompare(menu,"opened",false)
+                snapshot.requests.push({requestId:"d".repeat(32),moduleName:"AnotherApp",moduleInstance:"",
+                    capabilities:["account.balance.read"]})
+                fakeBackend.connectionSnapshotJson=JSON.stringify(snapshot)
+                compare(label.text,"2 requests")
+                verify(row.text.indexOf("2 connection requests")>=0)
+                view.privacyMode=true;verify(!badge.visible && !row.requestAttention)
+                view.privacyMode=false
+                snapshot.ok=false;fakeBackend.connectionSnapshotJson=JSON.stringify(snapshot)
+                verify(!badge.visible && !row.requestAttention)
+                snapshot.ok=true;snapshot.requests=[];fakeBackend.connectionSnapshotJson=JSON.stringify(snapshot)
+                verify(!badge.visible && !row.requestAttention)
+                compare(row.text,"Connected apps")
+            } finally {
+                menu.close();view.privacyMode=false;fixture.width=oldWidth
+                fakeBackend.connectionSnapshotJson=oldSnapshot
+                fakeBackend.approvalTransactionsJson=oldApprovals
+            }
+        }
+
         function test_walletMenuRoutesAndClosesForPrivacy() {
             var selector = findChild(view, "activeWalletSelector")
             var menu = findChild(view, "walletMenu")
@@ -2428,6 +2514,161 @@ Item {
             }
         }
 
+        function test_privateInboxOpenDuringCatchupDoesNotPauseOrDiscover() {
+            var savedRoutes=fakeBackend.releaseRoutesJson,routes=JSON.parse(savedRoutes)
+            routes.foreignPrivateTransfer=true;fakeBackend.releaseRoutesJson=JSON.stringify(routes)
+            fakeBackend.accountKind="private";fakeBackend.accountId=zerosId
+            fakeBackend.accountsJson=JSON.stringify([{accountId:zerosId,accountKind:"private"}])
+            fakeBackend.privateSyncState="syncing"
+            fakeBackend.privateScanProgressJson=JSON.stringify({scannedBlock:100,targetBlock:200})
+            fakeBackend.privateInboxJson=JSON.stringify({ok:true,accountId:zerosId,messages:[
+                {receivingAccount:zerosId,position:"10",status:"pending",amountBaseUnits:"1000"}]})
+            var popup=findChild(view,"privateInboxDialog")
+            try {
+                wait(50)
+                var reads=fakeBackend.inboxReads.length
+                mouseClick(findChild(view,"privateInboxButton"));tryCompare(popup,"opened",true)
+                verify(!fakeBackend.foregroundActive)
+                verify(!view.privateInboxPending)
+                verify(!popup.checkingList)
+                verify(findChild(popup,"privateInboxClose").enabled)
+                verify(findChild(popup,"privateInboxMessage").text.indexOf("Catching up")>=0)
+                compare(fakeBackend.inboxReads.length,reads)
+                popup.chooseEntry("10");compare(popup.selectedPosition,"")
+                fakeBackend.privateSyncState="synced"
+                fakeBackend.privateInboxJson=JSON.stringify({ok:true,accountId:zerosId,messages:[]})
+                tryVerify(function(){ return fakeBackend.foregroundActive })
+                verify(!popup.catchupListOnly)
+            } finally {
+                popup.close()
+                fakeBackend.privateSyncState=""
+                fakeBackend.privateScanProgressJson=""
+                fakeBackend.releaseRoutesJson=savedRoutes
+            }
+        }
+
+        function test_privateReceiptPublishedPrecisionWithoutActivityKind() {
+            var oldZone=fakeBackend.zoneBindingJson
+            var zone="52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb"
+            var program="d7938095a321baf0b3acfd5837434c0694e32afeb3a948f1725fe3215997d6c9"
+            var definition="044b4d1cae0af8fc3ab2adf709be6159f40e01bd2ebb04ffd6befb509fc537a8"
+            var credit={creditKind:"token",tokenDefinition:definition,tokenProgram:program,
+                amountBaseUnits:"10000000000000000",symbol:"TKNB",decimals:9}
+            try {
+                fakeBackend.zoneBindingJson=JSON.stringify({zoneId:zone,pendingReopen:false})
+                compare(view.receiptAmount(credit),"0.01 TKNA")
+                credit.amountBaseUnits="10000000000000001"
+                compare(view.receiptAmount(credit),"0.010000000000000001 TKNA")
+                credit.tokenDefinition="69f1cc53f040cac4e131e9e5ede5c70e7159fb1c6fb475f4ec6bd6561d85db9c"
+                compare(view.receiptAmount(credit),"0.010000000000000001 TKNB")
+                credit.tokenDefinition="ff".repeat(32)
+                compare(view.receiptAmount(credit),"Token amount · precision unavailable")
+                credit.kind="private_receipt"
+                compare(view.activityRawTokenAmount(credit),"10000000000000001")
+                credit.tokenDefinition=definition;credit.tokenProgram="fe".repeat(32)
+                compare(view.receiptAmount(credit),"Token amount · precision unavailable")
+                credit.tokenProgram=program;credit.zoneId="ee".repeat(32)
+                compare(view.receiptAmount(credit),"Token amount · precision unavailable")
+                delete credit.zoneId
+                fakeBackend.zoneBindingJson=JSON.stringify({zoneId:zone,pendingReopen:true})
+                compare(view.receiptAmount(credit),"Token amount · precision unavailable")
+                fakeBackend.zoneBindingJson=JSON.stringify({zoneId:"ff".repeat(32),pendingReopen:false})
+                compare(view.receiptAmount(credit),"Token amount · precision unavailable")
+                fakeBackend.zoneBindingJson=JSON.stringify({zoneId:zone,pendingReopen:false})
+                credit.amountBaseUnits="340282366920938463463374607431768211456"
+                compare(view.receiptAmount(credit),"Token amount unavailable")
+                compare(view.receiptAmount({creditKind:"payment",amountBaseUnits:"1000000000"}),"1 TestToken")
+            } finally {
+                fakeBackend.zoneBindingJson=oldZone
+            }
+        }
+
+        function test_knownTokenInboxAndReviewShowPublishedAmountNotRaw() {
+            var oldZone=fakeBackend.zoneBindingJson, oldRoutes=fakeBackend.releaseRoutesJson
+            var zone="52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb"
+            var program="d7938095a321baf0b3acfd5837434c0694e32afeb3a948f1725fe3215997d6c9"
+            var def="044b4d1cae0af8fc3ab2adf709be6159f40e01bd2ebb04ffd6befb509fc537a8"
+            var routes=JSON.parse(oldRoutes);routes.foreignPrivateTransfer=true
+            var credit={receivingAccount:zerosId,position:"57",status:"pending",amountBaseUnits:"10000000000000000",
+                creditKind:"token",tokenDefinition:def,tokenProgram:program,publicationCommitment:"ac".repeat(32)}
+            fakeBackend.zoneBindingJson=JSON.stringify({zoneId:zone,pendingReopen:false})
+            fakeBackend.releaseRoutesJson=JSON.stringify(routes)
+            fakeBackend.walletExecutionAvailable=true
+            fakeBackend.accountId=zerosId;fakeBackend.accountKind="private"
+            fakeBackend.accountsJson=JSON.stringify([{accountId:zerosId,accountKind:"private",name:"Private"},
+                {accountId:sevensId,accountKind:"public",name:"Public"}])
+            fakeBackend.privateInboxJson=JSON.stringify({ok:true,accountId:zerosId,messages:[credit]})
+            var popup=findChild(view,"privateInboxDialog")
+            try {
+                mouseClick(findChild(view,"privateInboxButton"));tryCompare(popup,"opened",true)
+                var entries=findChild(popup,"privateInboxEntries");tryCompare(entries,"count",1)
+                compare(findChild(entries.itemAt(0),"privateInboxEntryAmount").text,"0.01 TKNA")
+                popup.chooseEntry("57")
+                compare(findChild(popup,"privateReceiptAmountDisplay").text,"0.01 TKNA")
+                var exact=findChild(popup,"privateReceiptExactTokenAmount")
+                verify(!exact.visible)
+                fakeBackend.privateReceiptReviewJson=JSON.stringify({ok:true,accountId:zerosId,position:"57",
+                    payerId:sevensId,bufferPercent:"10",feeAtHead:"1000",reserveAtHead:"1000",maxFee:"1100",
+                    amountBaseUnits:credit.amountBaseUnits,approvalDigest:"test",creditKind:"token",
+                    tokenDefinition:def,tokenProgram:program,publicationCommitment:credit.publicationCommitment,
+                    tokenTrust:{mutable:true,image:"f55beffbaebed497c90ad487eab990d9d975987f37e215ec42418aa096536170"}})
+                var confirm=findChild(popup,"privateReceiptClaimButton")
+                tryVerify(function(){return confirm.visible && confirm.enabled})
+                compare(findChild(popup,"privateReceiptAmountDisplay").text,"0.01 TKNA")
+                verify(!exact.visible)
+                findChild(popup,"receiptGasToggle").checked=true
+                tryVerify(function(){return exact.visible})
+                compare(exact.text,"Exact token amount · 10000000000000000 raw units")
+                verify(confirm.enabled)
+            } finally {
+                popup.close()
+                fakeBackend.privateReceiptReviewJson=""
+                fakeBackend.zoneBindingJson=oldZone
+                fakeBackend.releaseRoutesJson=oldRoutes
+            }
+        }
+
+        function test_privateReceiptReviewDiagnosticsAndUnknownLock() {
+            var oldRoutes=fakeBackend.releaseRoutesJson,routes=JSON.parse(oldRoutes)
+            routes.foreignPrivateTransfer=true;fakeBackend.releaseRoutesJson=JSON.stringify(routes)
+            fakeBackend.walletExecutionAvailable=true
+            fakeBackend.accountId=zerosId;fakeBackend.accountKind="private"
+            fakeBackend.accountsJson=JSON.stringify([{accountId:zerosId,accountKind:"private"},
+                {accountId:sevensId,accountKind:"public"}])
+            var credit={receivingAccount:zerosId,position:"57",status:"pending",amountBaseUnits:"10000000000000000",
+                creditKind:"token",tokenDefinition:"aa".repeat(32),
+                tokenProgram:"d7938095a321baf0b3acfd5837434c0694e32afeb3a948f1725fe3215997d6c9",
+                publicationCommitment:"ac".repeat(32)}
+            fakeBackend.privateInboxJson=JSON.stringify({ok:true,accountId:zerosId,messages:[credit]})
+            var popup=findChild(view,"privateInboxDialog")
+            try {
+                mouseClick(findChild(view,"privateInboxButton"));tryCompare(popup,"opened",true);popup.chooseEntry("57")
+                var check=findChild(popup,"privateReceiptCheckFeeButton"),err=findChild(popup,"privateReceiptReviewError")
+                var refresh=findChild(popup,"privateReceiptRefreshReviewStatus")
+                fakeBackend.privateReceiptReviewJson=JSON.stringify({ok:false,accountId:zerosId,position:"57",
+                    code:"token_receipt_head_changed",reviewOutcome:"not_sent"})
+                tryVerify(function(){return err.visible && check.visible})
+                verify(err.text.indexOf("network advanced")>=0 && err.text.indexOf("Nothing submitted")>=0)
+                fakeBackend.privateReceiptReviewJson=JSON.stringify({ok:false,accountId:zerosId,position:"57",
+                    code:"receipt_review_transport_unavailable",reviewOutcome:"indeterminate"})
+                tryVerify(function(){return refresh.visible && !check.visible})
+                verify(err.text.indexOf("did not return")>=0 && err.text.indexOf("Nothing submitted")<0)
+                var reads=fakeBackend.inboxReads.length;refresh.clicked()
+                compare(fakeBackend.inboxReads.length,reads+1)
+                credit.reviewUnverified=true
+                fakeBackend.privateInboxJson=JSON.stringify({ok:true,accountId:zerosId,messages:[credit]})
+                fakeBackend.privateReceiptReviewJson=""
+                tryVerify(function(){return refresh.visible && !check.visible})
+                verify(!findChild(popup,"privateReceiptClaimButton").visible)
+                delete credit.reviewUnverified
+                fakeBackend.privateInboxJson=JSON.stringify({ok:true,accountId:zerosId,messages:[credit]})
+                tryVerify(function(){return check.visible && !refresh.visible})
+            } finally {
+                popup.close();fakeBackend.privateReceiptReviewJson=""
+                fakeBackend.releaseRoutesJson=oldRoutes
+            }
+        }
+
         function test_privateTokenInboxRequiresExactTokenReview() {
             var savedRoutes=fakeBackend.releaseRoutesJson
             var routes=JSON.parse(savedRoutes);routes.foreignPrivateTransfer=true
@@ -2446,7 +2687,7 @@ Item {
             var popup=findChild(view,"privateInboxDialog")
             tryCompare(popup,"opened",true)
             popup.chooseEntry("57")
-            compare(view.receiptAmount(credit),"5 raw units (precision unavailable)")
+            compare(view.receiptAmount(credit),"Token amount · precision unavailable")
             var review={ok:true,accountId:zerosId,position:"57",payerId:sevensId,bufferPercent:"10",
                 feeAtHead:"1000",reserveAtHead:"1000",maxFee:"1100",amountBaseUnits:"5",approvalDigest:"test",
                 creditKind:"token",tokenDefinition:def,tokenProgram:program,publicationCommitment:credit.publicationCommitment,
@@ -2465,10 +2706,15 @@ Item {
             tryCompare(confirm,"visible",false)
             review.publicationCommitment=credit.publicationCommitment
             fakeBackend.privateReceiptReviewJson=JSON.stringify(review)
+            tryCompare(confirm,"visible",true)
+            verify(!confirm.enabled)
+            verify(!findChild(view,"privateReceiptExactTokenAmount").visible)
+            findChild(view,"receiptGasToggle").checked=true
             tryVerify(function(){return confirm.visible && confirm.enabled})
+            compare(findChild(view,"privateReceiptExactTokenAmount").text,"Exact token amount · 5 raw units")
             confirm.clicked();tryCompare(findChild(view,"pendingProgramActivity"),"visible",true)
             verify(!popup.modal && popup.opacity===0 && !view.accountControlsEnabled)
-            verify(findChild(view,"pendingProgramDetail").text.indexOf("Token claim · 5 raw units (precision unavailable)")>=0)
+            verify(findChild(view,"pendingProgramDetail").text.indexOf("Token claim · Token amount · precision unavailable")>=0)
             var tx="ef".repeat(32)
             fakeBackend.privateReceiptBusy=false;fakeBackend.privateReceiptReviewJson=""
             fakeBackend.privateReceiptOutcomeJson=JSON.stringify({accountId:zerosId,position:"57",state:"included",txHash:tx})
@@ -2858,6 +3104,12 @@ Item {
                 tryVerify(function() { return Math.abs(fill.width / bar.width - 22444/30540) < 0.001 })
                 verify(freshness.text.indexOf("73%") >= 0)
                 verify(freshness.text.indexOf("22,444 / 30,540") >= 0)
+                // Entry is allowed to yield between durably persisted batches.
+                fakeBackend.privateScanInFlight = false
+                fakeBackend.accountBusy = false
+                fakeBackend.backgroundSyncInFlight = false
+                tryVerify(function() { return bar.visible && freshness.text.indexOf("Catching up private history") >= 0 })
+                verify(!view.privateBalanceCurrent && !overlay.visible)
                 view.privacyMode = true
                 verify(!bar.visible)
                 view.privacyMode = false

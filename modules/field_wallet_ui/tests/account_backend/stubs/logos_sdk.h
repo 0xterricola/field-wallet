@@ -198,6 +198,8 @@ struct State {
     QJsonObject privateInboxStatus;
     QString inboxReply;
     QString receiptReviewReply;
+    bool receiptReviewTransportFailure=false;
+    int receiptReviewTimeoutMs=0;
     QString receiptClaimReply;
     QString receiptCheckReply;
     int inboxReads=0, receiptReviews=0, receiptClaims=0, receiptChecks=0, receiptCancels=0;
@@ -373,11 +375,13 @@ struct TestFieldWallet {
         s.deferredInbox=[cb,reply]{ cb(logos::AsyncResult<QString>{reply,{}}); };
     }
     template<class Callback>
-    void wallet_review_private_receiptAsyncResult(const QString&, const QString&, const QString&, const QString&, Callback cb, Timeout)
+    void wallet_review_private_receiptAsyncResult(const QString&, const QString&, const QString&, const QString&, Callback cb, Timeout timeout)
     {
-        auto& s=account_test::state; ++s.receiptReviews;
+        auto& s=account_test::state; ++s.receiptReviews;s.receiptReviewTimeoutMs=timeout.milliseconds;
         const auto reply=s.receiptReviewReply;
-        s.deferredReceiptReview=[cb,reply]{ cb(logos::AsyncResult<QString>{reply,{}}); };
+        s.deferredReceiptReview=[cb,reply,fail=s.receiptReviewTransportFailure]{
+            cb(fail?logos::AsyncResult<QString>{{},{"timeout"}}:logos::AsyncResult<QString>{reply,{}});
+        };
     }
     template<class Callback>
     void wallet_cancel_private_receipt_reviewAsyncResult(const QString&, const QString&, const QString&, Callback cb, Timeout)

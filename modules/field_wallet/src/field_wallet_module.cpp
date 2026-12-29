@@ -3370,39 +3370,49 @@ std::string FieldWalletModule::wallet_list_private_inbox(const std::string& acco
 std::string FieldWalletModule::wallet_review_private_receipt(const std::string& account_id,
     const std::string& position_decimal,const std::string& payer_id,const std::string& buffer_percent)
 {
+    // A receipt screen may retry only a correlated, proved not-sent review
+    // with no durable barrier. Other failures require an exclusive Inbox
+    // refresh/check; this is not a transaction execution result.
+    auto refusedReview=[&](const std::string& code,bool not_sent=false){
+        return nlohmann::json{{"ok",false},{"code",code},{"accountId",account_id},
+            {"position",position_decimal},{"payerId",payer_id},
+            {"reviewOutcome",not_sent?"not_sent":"indeterminate"}}.dump();
+    };
     if (auto refused = refuseIfNotOperational("wallet_review_private_receipt"))return *refused;
-    if(!field::isTrustedApprovalCaller(logos::currentCaller()))return privateReceiptRefusal("approval_not_authorized");
+    if(!field::isTrustedApprovalCaller(logos::currentCaller()))return refusedReview("approval_not_authorized");
     field::ExclusiveOperation exclusive(transaction_state_);
     if(!exclusive.acquired())return operationInProgressRefusal("wallet_review_private_receipt");
     private_receipt_approval_.reset();
     const auto buffer=field::detail::canonicalPosition(buffer_percent);
-    if(!buffer||*buffer>1000)return privateReceiptRefusal("fee_buffer_invalid");
-    if(payer_id.empty()||!privateReceiptContext(account_id,payer_id))return privateReceiptRefusal("private_receipt_context_unverified");
-    if(transaction_state_.executionUnsafe())return privateReceiptRefusal("request_quarantined");
+    if(!buffer||*buffer>1000)return refusedReview("fee_buffer_invalid");
+    if(payer_id.empty()||!privateReceiptContext(account_id,payer_id))return refusedReview("private_receipt_context_unverified");
+    if(transaction_state_.executionUnsafe())return refusedReview("request_quarantined");
     if(auto refused=field::configuredSubmissionRefusal(field::kTransactionSubmissionEnabled,
         testnetSubmissionEnvironment(walletRuntime(),wallet_open_,current_config_path_,current_storage_path_,verified_zone_id_)))
-        return privateReceiptRefusal(refused);
-    if(!privateStateSynced())return privateReceiptRefusal("private_sync_stale");
+        return refusedReview(refused);
+    if(!privateStateSynced())return refusedReview("private_sync_stale");
     const auto position=field::detail::canonicalPosition(position_decimal);
-    if(!position)return privateReceiptRefusal("invalid_position");
+    if(!position)return refusedReview("invalid_position");
     const auto scope=activeWalletScope(),zone=providerGrantZone();
     auto journal=field::readPrivateReceiptJournal(scope);
     if(!journal||field::receiptRecord(*journal,zone,*position)!=journal->end())
-        return privateReceiptRefusal("receipt_attempt_already_recorded");
+        return refusedReview("receipt_attempt_already_recorded");
     const auto credit=findPrivateCredit(account_id,*position);
-    if(!credit)return privateReceiptRefusal("pending_credit_changed");
-    if(field::receiptAttemptExists(*journal,zone,*credit))return privateReceiptRefusal("receipt_attempt_already_recorded");
+    if(!credit)return refusedReview("pending_credit_changed");
+    if(field::receiptAttemptExists(*journal,zone,*credit))return refusedReview("receipt_attempt_already_recorded");
     nlohmann::json token_context;
     if(credit->token()){
-        auto context=walletRuntime().lez_core.tokenReceiptContext(*credit,payer_id);
-        if(!context||!field::exactTokenReceiptContext(*context,scope,zone,*credit,payer_id))
-            return privateReceiptRefusal("token_receipt_context_unverified");
+        std::string stage;
+        auto context=walletRuntime().lez_core.tokenReceiptContext(*credit,payer_id,&stage);
+        if(!context)return refusedReview(stage.empty()?"token_receipt_context_unverified":stage,true);
+        if(!field::exactTokenReceiptContext(*context,scope,zone,*credit,payer_id))
+            return refusedReview("token_receipt_context_unverified",true);
         token_context=std::move(*context);
     }
     // Durable before any receipt FFI invocation, including the verified unsigned
     // quote. A malformed or interrupted result never enables a subsequent claim.
     journal->push_back(field::receiptBarrier(zone,*credit,payer_id,"0",token_context));
-    if(!field::writePrivateReceiptJournal(scope,*journal))return privateReceiptRefusal("receipt_journal_unverified");
+    if(!field::writePrivateReceiptJournal(scope,*journal))return refusedReview("receipt_journal_unverified");
     auto params=nlohmann::json{{"tip","0"},{"payer",payer_id},{"payer_is_public",true}};
     auto quote=walletRuntime().lez_core.receivePrivateCredit(*credit,payer_id,params.dump(),true,token_context);
     const auto classified=field::classifyPreviewOutcome(quote.session_usable,quote.payload);
@@ -3411,23 +3421,23 @@ std::string FieldWalletModule::wallet_review_private_receipt(const std::string& 
         auto outcome=field::classifyExecutionOutcome(true,quote.payload);
         journal->back()["txHash"]=outcome.tx_hash;
         field::writePrivateReceiptJournal(scope,*journal);
-        return privateReceiptRefusal("receipt_review_unverified");
+        return refusedReview("receipt_review_unverified");
     }
     journal->erase(journal->end()-1);
-    if(!field::writePrivateReceiptJournal(scope,*journal))return privateReceiptRefusal("receipt_journal_unverified");
+    if(!field::writePrivateReceiptJournal(scope,*journal))return refusedReview("receipt_journal_unverified");
     if(!quote.attempted||!quote.session_usable||classified.outcome!=field::RefreshOutcome::Proceed||!classified.review||
         !field::validPublicReceiptReview(*classified.review,payer_id))
-        return privateReceiptRefusal("receipt_fee_review_unavailable");
+        return refusedReview(!quote.attempted&&!quote.refusal.empty()?quote.refusal:"receipt_fee_review_unavailable",true);
     const auto reviewed=field::shieldingReviewWithBuffer(*classified.review,static_cast<unsigned>(*buffer));
     if(!reviewed||!field::validPublicReceiptReview(*reviewed,payer_id))
-        return privateReceiptRefusal("receipt_fee_review_unavailable");
+        return refusedReview("receipt_fee_review_unavailable",true);
     logos::CallError error;
     const auto balance=walletRuntime().lez_core.get_balance(payer_id,true,&error);
     if(!error.ok()||!field::isU128Decimal(balance)||!field::detail::decimalLessOrEqual(reviewed->fee.max_fee,balance))
-        return privateReceiptRefusal("insufficient_public_fee_balance");
-    if(scope!=activeWalletScope()||zone!=providerGrantZone())return privateReceiptRefusal("wallet_changed");
+        return refusedReview("insufficient_public_fee_balance",true);
+    if(scope!=activeWalletScope()||zone!=providerGrantZone())return refusedReview("wallet_changed");
     std::string token;
-    if(!field::durable_detail::randomHex(token,32))return privateReceiptRefusal("receipt_review_unavailable");
+    if(!field::durable_detail::randomHex(token,32))return refusedReview("receipt_review_unavailable",true);
     if(credit->token()){
         // Bind exact reviewed authenticated message, token state, payer,
         // published/body recipient, nullifier hash and complete fee terms.

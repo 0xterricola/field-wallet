@@ -42,6 +42,8 @@ Item {
             fakeBackend.stateJson = JSON.stringify(s)
         }
         function init() {
+            fixture.width = 600
+            fixture.height = 700
             fakeBackend.calls = []
             fakeBackend.proposed = null
             fakeBackend.selected = ""
@@ -56,9 +58,52 @@ Item {
             return item.visible && item.enabled
         }
 
+        function test_compactCardAndVisibleActions() {
+            var card = findChild(view, "testimonialCard")
+            var viewport = findChild(view, "testimonialViewport")
+            verify(card.width <= 620)
+            compare(card.x, (viewport.width - card.width) / 2)
+            tryVerify(function(){return !viewport.interactive})
+            verify(card.height < 310)
+            fixture.width = 1200
+            tryCompare(card, "width", 620)
+            compare(card.x, (viewport.width - card.width) / 2)
+            verify(visibleAndEnabled("connectButton"))
+            compare(findChild(view, "connectButton").text, "Connect Field Wallet")
+            verify(!findChild(view, "composeForm").visible)
+            state("connected", {accounts: [a], selectedAccount: a})
+            verify(findChild(view, "composeForm").visible)
+            tryVerify(function(){return !viewport.interactive})
+            fixture.height = 280
+            tryVerify(function(){return viewport.interactive})
+            fixture.height = 700
+            tryVerify(function(){return !viewport.interactive})
+            state("published", {accounts: [a], selectedAccount: a, requestId: "21"})
+            verify(!findChild(view, "composeForm").visible)
+            verify(findChild(view, "statusAccount").visible)
+            verify(visibleAndEnabled("refreshStatusButton"))
+            tryVerify(function(){return card.height < 350})
+            compare(fakeBackend.calls, [])
+        }
+
+        function test_manyAccountsUseBoundedPicker() {
+            var ids = []
+            for (var i = 1; i <= 8; ++i) ids.push(String(i).repeat(64))
+            state("connected", {accounts: ids, selectedAccount: ids[0]})
+            var picker = findChild(view, "testimonialAccountViewport")
+            tryVerify(function(){return picker.interactive && picker.height <= 148})
+            var last = findChild(view, "account_" + ids[7])
+            verify(last)
+            last.forceActiveFocus()
+            tryVerify(function(){return picker.contentY > 0})
+            verify(findChild(view, "proposeButton").visible)
+            verify(last.background.color !== Qt.color("#ffffff"))
+        }
+
         function test_connectThenWaitForApprovalInField() {
             compare(findChild(view, "stageText").text, "Connect Field Wallet to choose an account and submit your testimonial for review.")
-            verify(findChild(view, "textInput").enabled)
+            verify(!findChild(view, "textInput").enabled)
+            verify(!findChild(view, "textInput").visible)
             findChild(view, "textInput").text = "Draft before connect"
             verify(visibleAndEnabled("connectButton"))
             verify(!findChild(view, "proposeButton").visible)
@@ -68,7 +113,8 @@ Item {
             verify(findChild(view, "stageText").text.indexOf("Approve the connection in Field Wallet") === 0)
             verify(!findChild(view, "connectButton").visible)
             compare(findChild(view, "textInput").text, "Draft before connect")
-            verify(findChild(view, "textInput").enabled)
+            verify(!findChild(view, "textInput").enabled)
+            verify(!findChild(view, "textInput").visible)
             findChild(view, "checkConnectionButton").clicked()
             compare(fakeBackend.calls, ["connect", "refresh_connection"])
             // Busy: one call at a time.
@@ -98,6 +144,8 @@ Item {
             // While a proposal is open the account is locked.
             state("awaiting_approval", {accounts: [a, b], selectedAccount: b, requestId: "21"})
             verify(!findChild(view, "account_" + a).enabled)
+            verify(!findChild(view, "account_" + a).visible)
+            verify(findChild(view, "statusAccount").visible)
         }
 
         function test_proposeSendsTextAndUsernameOnly() {
@@ -106,6 +154,7 @@ Item {
             var user = findChild(view, "usernameInput")
             var button = findChild(view, "proposeButton")
             verify(!button.enabled)
+            compare(button.text, "Review in Field Wallet")
             compare(findChild(view, "proposeBlockerText").text, "Write the testimonial text.")
             text.text = "   "
             verify(!button.enabled)
@@ -145,6 +194,8 @@ Item {
             compare(findChild(view, "refreshStatusButton").text, "Retry IDL check")
             verify(!findChild(view, "proposeButton").visible)       // no second proposal
             verify(!findChild(view, "textInput").enabled)
+            verify(!findChild(view, "textInput").visible)
+            verify(!findChild(view, "usernameInput").visible)
             findChild(view, "refreshStatusButton").clicked()
             compare(fakeBackend.calls, ["refresh_status"])
             state("publishing", {accounts: [a], selectedAccount: a, requestId: "21"})
@@ -159,10 +210,17 @@ Item {
         }
 
         function test_rejectionAllowsANewProposal() {
+            state("connected", {accounts: [a], selectedAccount: a})
+            findChild(view, "textInput").text = "Draft retained"
+            findChild(view, "usernameInput").text = "name"
+            state("awaiting_approval", {accounts: [a], selectedAccount: a, requestId: "21"})
+            verify(!findChild(view, "textInput").visible)
             state("rejected", {accounts: [a], selectedAccount: a, requestId: "21"})
             verify(findChild(view, "stageText").text.indexOf("Rejected in Field Wallet") === 0)
-            findChild(view, "textInput").text = "Second try"
+            compare(findChild(view, "textInput").text, "Draft retained")
+            compare(findChild(view, "usernameInput").text, "name")
             verify(visibleAndEnabled("proposeButton"))
+            compare(fakeBackend.calls, [])
         }
 
         function test_unknownOutcomesLockProposals() {
@@ -185,6 +243,9 @@ Item {
             state("connected", {accounts: [a], selectedAccount: a})
             findChild(view, "textInput").text = "x"
             verify(!findChild(view, "proposeButton").enabled)
+            verify(!findChild(view, "proposeButton").visible)
+            verify(!findChild(view, "textInput").visible)
+            verify(visibleAndEnabled("refreshStateButton"))
             fakeBackend.proposalLocked = false
             verify(findChild(view, "proposeButton").enabled)
         }

@@ -2967,6 +2967,77 @@ private slots:
         QCOMPARE(st.balanceAccount,privateId);QCOMPARE(st.autoSyncs,3);
     }
 
+    void privateEntryCatchupResumesAfterBudgetAndRefreshesInboxOnce() {
+        auto& st=account_test::state;
+        st.inventories[st.storage].append(account_test::account(privateId,"private"));
+        st.privateInboxStatus={{"available",true},{"receiveKeysExport",true}};
+        FieldWalletBackend backend; backend.refreshWallet();
+        st.deferAutoSync=true; st.balanceAccount.clear();
+        auto partial=[&](int start,int end){
+            st.autoSyncReply=account_test::encode({{"ok",true},{"syncComplete",false},{"code","sync_partial"},
+                {"scanProgress",QJsonObject{{"startBlock",start},{"scannedBlock",end},{"targetBlock",600}}}});
+        };
+        partial(100,200); backend.selectAccount(privateId); QCOMPARE(st.autoSyncs,1);
+        st.pendingAutoSync(); partial(200,300); QTRY_COMPARE(st.autoSyncs,2);
+        st.pendingAutoSync(); partial(300,400); QTRY_COMPARE(st.autoSyncs,3);
+        st.pendingAutoSync(); QVERIFY(!backend.privateScanInFlight());
+        QCOMPARE(backend.privateSyncState(),QString("syncing"));
+        QVERIFY(backend.walletError().isEmpty()); QVERIFY(backend.balanceRaw().isEmpty());
+        QVERIFY(backend.privateScanProgressJson().contains("400"));
+        QCOMPARE(st.inboxReads,0);
+        backend.refreshPrivateInbox(privateId);
+        backend.reviewPrivateReceipt(privateId,"10",publicId,"10");
+        QCOMPARE(st.inboxReads,0); QVERIFY(!backend.privateInboxRefreshPending());
+        QVERIFY(!backend.privateReceiptBusy()); QVERIFY(backend.privateReceiptReviewJson().isEmpty());
+        backend.setForegroundActive(true); backend.runAutoSync(); QCOMPARE(st.autoSyncs,3);
+        backend.setForegroundActive(false);
+        partial(400,500); QTRY_COMPARE_WITH_TIMEOUT(st.autoSyncs,4,8000);
+        st.pendingAutoSync(); QCOMPARE(backend.privateSyncState(),QString("syncing"));
+        QVERIFY(backend.balanceRaw().isEmpty()); QCOMPARE(st.inboxReads,0);
+        st.autoSyncReply=account_test::encode({{"ok",true},{"syncComplete",true},
+            {"scanProgress",QJsonObject{{"startBlock",500},{"scannedBlock",600},{"targetBlock",600}}},
+            {"privateSync",QJsonObject{{"state","synced"},{"lastSyncedMs",1700000000200.0}}}});
+        backend.runAutoSync(); QCOMPARE(st.autoSyncs,5);
+        backend.setForegroundActive(true); // another foreground opened during sync
+        st.pendingAutoSync(); QCOMPARE(backend.privateSyncState(),QString("syncing"));
+        QVERIFY(backend.balanceRaw().isEmpty()); QCOMPARE(st.inboxReads,0);
+        backend.refreshPrivateInbox(privateId); QCOMPARE(st.inboxReads,0);
+        backend.setForegroundActive(false);
+        st.autoSyncReply=account_test::encode({{"ok",true},{"syncComplete",true},
+            {"scanProgress",QJsonObject{{"startBlock",600},{"scannedBlock",600},{"targetBlock",600}}},
+            {"privateSync",QJsonObject{{"state","synced"},{"lastSyncedMs",1700000000300.0}}}});
+        QTRY_COMPARE_WITH_TIMEOUT(st.autoSyncs,6,8000); st.pendingAutoSync();
+        QCOMPARE(backend.privateSyncState(),QString("synced"));
+        QVERIFY(!backend.balanceRaw().isEmpty()); QVERIFY(backend.privateScanProgressJson().isEmpty());
+        QTRY_COMPARE(st.inboxReads,1); QTest::qWait(50); QCOMPARE(st.inboxReads,1);
+        QCOMPARE(st.receiptClaims,0);
+    }
+
+    void privatePeriodicRejectsMalformedAndRegressingProgress() {
+        auto& st=account_test::state;
+        st.inventories[st.storage].append(account_test::account(privateId,"private"));
+        FieldWalletBackend backend; backend.refreshWallet(); backend.selectAccount(privateId);
+        const double last=backend.privateLastSyncedMs();
+        st.autoSyncReply=account_test::encode({{"ok",true},{"syncComplete",false},{"code","sync_partial"},
+            {"scanProgress",QJsonObject{{"startBlock",42},{"scannedBlock",100},{"targetBlock",200}}}});
+        backend.runAutoSync(); QCOMPARE(backend.privateSyncState(),QString("syncing"));
+        st.autoSyncReply=account_test::encode({{"ok",true},{"syncComplete",false},{"code","sync_partial"},
+            {"scanProgress",QJsonObject{{"startBlock",99},{"scannedBlock",150},{"targetBlock",200}}}});
+        backend.runAutoSync(); QCOMPARE(backend.privateSyncState(),QString("failed"));
+        QCOMPARE(backend.privateLastSyncedMs(),last);
+        st.balanceAccount.clear();
+        st.autoSyncReply=account_test::encode({{"ok",true},{"syncComplete",true},
+            {"scanProgress",QJsonObject{{"startBlock",100},{"scannedBlock",150},{"targetBlock",200}}},
+            {"privateSync",QJsonObject{{"state","synced"},{"lastSyncedMs",9999999999999.0}}}});
+        backend.runAutoSync(); QCOMPARE(backend.privateSyncState(),QString("failed"));
+        QCOMPARE(backend.privateLastSyncedMs(),last); QVERIFY(st.balanceAccount.isEmpty());
+        backend.selectAccount(publicId); const auto syncs=st.autoSyncs;
+        backend.runAutoSync(); QCOMPARE(st.autoSyncs,syncs);
+        st.autoSyncReply.clear(); backend.selectAccount(privateId);
+        QCOMPARE(backend.privateSyncState(),QString("synced"));
+        QCOMPARE(st.autoSyncs,syncs+1);
+    }
+
     void privateEntryOnRememberedWalletOpenAndFailureDoesNotPublishStaleBalance() {
         auto& st=account_test::state;
         st.inventories[st.storage].prepend(account_test::account(privateId,"private"));
@@ -3085,9 +3156,10 @@ private slots:
         QCOMPARE(backend.privateSyncState(), QString("synced"));
         QCOMPARE(backend.privateLastSyncedMs(), 1700000000000.0);
 
-        // A partial sync keeps syncing and records no new time.
+        // A verified partial sync keeps syncing and records no new time.
         st.autoSyncReply = account_test::encode({{"ok", true}, {"syncComplete", false},
-            {"code", "sync_partial"}, {"privateSync", QJsonObject{{"state", "stale"}}}});
+            {"code", "sync_partial"}, {"privateSync", QJsonObject{{"state", "stale"}}},
+            {"scanProgress", QJsonObject{{"startBlock",0},{"scannedBlock",1},{"targetBlock",2}}}});
         backend.runAutoSync();
         QCOMPARE(st.autoSyncs, 2);
         QCOMPARE(backend.privateSyncState(), QString("syncing"));
@@ -4470,6 +4542,59 @@ private slots:
         // Public Receive is unchanged (receiveKey* tests).
     }
 
+
+    void privateReceiptReviewRefusalsAndLostReplyRequireScopedRecovery() {
+        auto& st=account_test::state;
+        st.inventories[st.storage].append(account_test::account(privateId,"private"));
+        st.privateInboxStatus={{"available",true},{"receiveKeysExport",true}};
+        const QString pos="57",definition=QString(64,'a'),commitment=QString(64,'b');
+        QJsonObject credit{{"receivingAccount",privateId},{"position",pos},{"status","pending"},
+            {"amountBaseUnits","10000000000000000"},{"creditKind","token"},{"tokenDefinition",definition},
+            {"tokenProgram","d7938095a321baf0b3acfd5837434c0694e32afeb3a948f1725fe3215997d6c9"},
+            {"publicationCommitment",commitment}};
+        auto list=[&](QJsonObject row,bool available){
+            st.inboxReply=account_test::encode({{"ok",true},{"accountId",privateId},{"listingAvailable",available},
+                {"messages",QJsonArray{row}}});
+        };
+        auto deliverInbox=[&](){QVERIFY(bool(st.deferredInbox));auto cb=std::move(st.deferredInbox);st.deferredInbox={};cb();};
+        auto deliverReview=[&](){QVERIFY(bool(st.deferredReceiptReview));auto cb=std::move(st.deferredReceiptReview);st.deferredReceiptReview={};cb();};
+        FieldWalletBackend backend; backend.refreshWallet();
+        list(credit,true);backend.selectAccount(privateId);QTRY_COMPARE(st.inboxReads,1);deliverInbox();
+        auto result=[&](){return QJsonDocument::fromJson(backend.privateReceiptReviewJson().toUtf8()).object();};
+        auto refuse=[&](const QString& code,const QString& outcome,const QString& payer){
+            st.receiptReviewReply=account_test::encode({{"ok",false},{"accountId",privateId},{"position",pos},
+                {"payerId",payer},{"code",code},{"reviewOutcome",outcome}});
+        };
+        refuse("token_receipt_head_changed","not_sent",publicId);
+        backend.reviewPrivateReceipt(privateId,pos,publicId,"10");QCOMPARE(st.receiptReviews,1);QCOMPARE(st.receiptReviewTimeoutMs,240000);deliverReview();
+        QCOMPARE(result().value("reviewOutcome").toString(),QString("not_sent"));
+        QCOMPARE(result().value("code").toString(),QString("token_receipt_head_changed"));
+        st.receiptReviewTransportFailure=true;
+        backend.reviewPrivateReceipt(privateId,pos,publicId,"10");QCOMPARE(st.receiptReviews,2);deliverReview();
+        QCOMPARE(result().value("reviewOutcome").toString(),QString("indeterminate"));
+        QCOMPARE(result().value("code").toString(),QString("receipt_review_transport_unavailable"));
+        backend.clearPrivateReceiptReview();
+        backend.reviewPrivateReceipt(privateId,pos,publicId,"10");QCOMPARE(st.receiptReviews,2);
+        // Incomplete list or changed publication cannot release local lock.
+        list(credit,false);backend.refreshPrivateInbox(privateId);deliverInbox();
+        backend.reviewPrivateReceipt(privateId,pos,publicId,"10");QCOMPARE(st.receiptReviews,2);
+        auto changed=credit;changed["publicationCommitment"]=QString(64,'c');
+        list(changed,true);backend.refreshPrivateInbox(privateId);deliverInbox();
+        backend.reviewPrivateReceipt(privateId,pos,publicId,"10");QCOMPARE(st.receiptReviews,2);
+        // Explicit complete exact pending list proves no matching barrier.
+        list(credit,true);backend.refreshPrivateInbox(privateId);deliverInbox();
+        QVERIFY(backend.privateReceiptReviewJson().isEmpty());
+        st.receiptReviewTransportFailure=false;
+        // A refusal for another payer cannot certify safe no-send.
+        refuse("token_receipt_head_changed","not_sent",QString(64,'f'));
+        backend.reviewPrivateReceipt(privateId,pos,publicId,"10");QCOMPARE(st.receiptReviews,3);deliverReview();
+        QCOMPARE(result().value("reviewOutcome").toString(),QString("indeterminate"));
+        // Retained durable attempt cannot be re-quoted.
+        auto held=credit;held["status"]="indeterminate";
+        list(held,true);backend.refreshPrivateInbox(privateId);deliverInbox();
+        backend.reviewPrivateReceipt(privateId,pos,publicId,"10");QCOMPARE(st.receiptReviews,3);
+        QCOMPARE(st.receiptClaims,0);
+    }
 
     void privateInboxRefreshesAfterVerifiedEntryAndManualSyncWithoutClaim() {
         auto& st=account_test::state;
