@@ -270,9 +270,28 @@ Rectangle {
             && (id.length < 20 || id <= "18446744073709551615")
     }
 
-    readonly property var appApprovalRecords: approvalTransactions.filter(function(r) {
+    // A wallet-wide badge preserves attention across accounts; review and
+    // rejection are scoped to the active signer, never another account.
+    readonly property var allAppApprovalRecords: approvalTransactions.filter(function(r) {
         return !!r && r.walletToken !== true && validProviderApprovalId(r.requestId)
     })
+    function requestMatchesAccount(r,id,kind) {
+        return !!r && typeof r.accountId === "string" && !!id &&
+            r.accountId.toLowerCase() === id.toLowerCase() &&
+            (r.accountKind || r.kind) === kind && (kind === "public" || kind === "private")
+    }
+    readonly property var appApprovalRecords: allAppApprovalRecords.filter(function(r) {
+        return requestMatchesAccount(r,liveAccountId,liveAccountKind)
+    })
+    readonly property var otherAppRequestAccounts: accounts.reduce(function(groups,a) {
+        if (!a || !a.accountId || requestMatchesAccount(a,liveAccountId,liveAccountKind)) return groups
+        var count=allAppApprovalRecords.filter(function(r){return requestMatchesAccount(r,a.accountId,a.accountKind)}).length
+        if (count) groups.push({accountId:a.accountId,accountKind:a.accountKind,count:count,
+            name:safeAppIdentity(a.name || (a.accountKind === "private" ? "Private account" : "Public account"))})
+        return groups
+    },[])
+    readonly property int otherAppRequestCount: allAppApprovalRecords.length-appApprovalRecords.length
+    readonly property int unknownAppRequestCount: Math.max(0,otherAppRequestCount-otherAppRequestAccounts.reduce(function(sum,a){return sum+a.count},0))
     readonly property var walletProgramDrafts: approvalTransactions.filter(function(r) {
         return !!r && r.walletToken === true && validProviderApprovalId(r.requestId)
             && String(r.accountId).toLowerCase() === liveAccountId.toLowerCase()
@@ -342,7 +361,8 @@ Rectangle {
     readonly property var activeApproval:
         approvalTransactions.find(function(r) {
             return !!r && validProviderApprovalId(r.requestId) && r.requestId === selectedApprovalRequestId
-                && (r.walletToken !== true || walletProgramDrafts.some(function(d) { return d.requestId === r.requestId }))
+                && (r.walletToken === true ? walletProgramDrafts.some(function(d) { return d.requestId === r.requestId })
+                    : requestMatchesAccount(r,liveAccountId,liveAccountKind))
         }) || appApprovalRecords[0] || walletProgramDrafts[0] || null
     readonly property bool walletTokenApproval: !!activeApproval && activeApproval.walletToken === true
     // Token and ATA programs have different instruction discriminants.
@@ -5180,14 +5200,14 @@ Rectangle {
                 DashboardAction {
                     objectName: "pendingProviderApprovalButton"
                     iconKind: "request"
-                    pending: !root.privacyMode && root.appApprovalRecords.length > 0 && !root.approvalError.length
+                    pending: !root.privacyMode && root.allAppApprovalRecords.length > 0 && !root.approvalError.length
                     visible: root.walletState === "open"
                     enabled: root.pendingListsAvailable
-                    primaryAction: pending
+                    primaryAction: pending && root.appApprovalRecords.length > 0
                     text: "Requests"
-                    Accessible.name: pending ? "Requests: pending app request" : "Requests: none pending"
+                    Accessible.name: pending ? (root.appApprovalRecords.length ? "Requests: pending app request" : "Requests: another account has a pending request") : "Requests: none pending"
                     onClicked: {
-                        if (pending)
+                        if (pending && root.appApprovalRecords.length === 1 && !root.otherAppRequestCount)
                             root.openFirstAppApproval()
                         else
                             emptyRequestsDialog.open()
@@ -14856,8 +14876,20 @@ Rectangle {
 
     function openFirstAppApproval() {
         if (!pendingListsAvailable || !appApprovalRecords.length || approvalError.length) return
-        selectedApprovalRequestId = appApprovalRecords[0].requestId
+        openAppApproval(appApprovalRecords[0].requestId)
+    }
+    function openAppApproval(id) {
+        if (!pendingListsAvailable || approvalError.length || !appApprovalRecords.some(function(r){return r.requestId === id})) return
+        selectedApprovalRequestId = id
         openCurrentAppRequest(providerApprovalKey)
+    }
+    function switchToRequestAccount(id,kind) {
+        if (!pendingListsAvailable || backgroundSyncBusy || approvalError.length || privacyMode ||
+            !otherAppRequestAccounts.some(function(a){return a.accountId===id && a.accountKind===kind})) return
+        emptyRequestsDialog.close()
+        // Only the account changes. The user must open Requests there and
+        // explicitly review; no stale cross-account dialog is carried over.
+        selectDashboardAccount(id)
     }
     function openWalletProgramDraft(id) {
         if (!pendingListsAvailable || !walletProgramDrafts.some(function(r) { return r.requestId === id })) return
@@ -14872,7 +14904,7 @@ Rectangle {
 
     function openCurrentAppRequest(expectedKey) {
         if (!pendingListsAvailable || !activeApproval || approvalError.length || !expectedKey ||
-                providerApprovalKey !== expectedKey)
+                providerApprovalKey !== expectedKey || !requestMatchesAccount(activeApproval,liveAccountId,liveAccountKind))
             return
         if (backend && backend.clearProviderReview)
             backend.clearProviderReview()
@@ -14938,14 +14970,15 @@ Rectangle {
             DialogHeader {
                 Layout.fillWidth: true
                 title: "Requests"
+                subtitle: root.selectedAccountName()
             }
             Text {
                 objectName: "emptyRequestsMessage"
                 Layout.fillWidth: true
                 text: root.approvalError.length ? "App requests could not be checked."
-                    : root.appApprovalRecords.length ? "An app proposal is ready for review."
+                    : root.appApprovalRecords.length ? (root.appApprovalRecords.length === 1 ? "An app proposal is ready for review." : root.appApprovalRecords.length + " app requests for this account.")
                     : root.approvalBusy || root.backgroundSyncBusy ? "Checking app requests…"
-                    : "No pending app requests."
+                    : root.otherAppRequestCount ? "No pending requests for this account." : "No pending app requests."
                 color: root.primary
                 font.pixelSize: 15
                 font.weight: Font.DemiBold
@@ -14957,6 +14990,87 @@ Rectangle {
                 text: "Connected apps can propose transactions here. Field never signs or sends without your confirmation."
                 color: root.secondary
                 font.pixelSize: 12
+                wrapMode: Text.Wrap
+            }
+            // For multiple requests, list only this account's app proposals.
+            // Other accounts get a non-approving switch action below.
+            ScrollView {
+                id: ownRequestsScroll
+                Layout.fillWidth: true
+                contentWidth: availableWidth
+                Layout.preferredHeight: Math.min(200, requestRows.implicitHeight)
+                visible: root.appApprovalRecords.length > 1 && !root.approvalError.length
+                clip: true
+                ColumnLayout {
+                    id: requestRows
+                    width: Math.max(0, ownRequestsScroll.availableWidth)
+                    Repeater {
+                        objectName: "accountAppRequestsRepeater"
+                        model: root.appApprovalRecords
+                        DialogActionButton {
+                            required property var modelData
+                            Layout.fillWidth: true
+                            objectName: "accountAppRequestReview"
+                            text: "Review " + root.safeAppIdentity(modelData.moduleName) + " · #" + modelData.requestId
+                            visualRole: "primary"
+                            enabled: root.pendingListsAvailable && !root.approvalError.length
+                            onClicked: {
+                                var id=modelData.requestId
+                                emptyRequestsDialog.close()
+                                Qt.callLater(function(){root.openAppApproval(id)})
+                            }
+                        }
+                    }
+                }
+            }
+            Text {
+                objectName: "otherAccountRequestsHeading"
+                Layout.fillWidth: true
+                visible: root.otherAppRequestCount > 0 && !root.approvalError.length
+                text: "Other accounts · " + root.otherAppRequestCount
+                color: root.secondary
+                font.pixelSize: 12
+                font.weight: Font.DemiBold
+            }
+            ScrollView {
+                id: otherRequestsScroll
+                Layout.fillWidth: true
+                contentWidth: availableWidth
+                Layout.preferredHeight: Math.min(176, otherRequestRows.implicitHeight)
+                visible: root.otherAppRequestAccounts.length > 0 && !root.approvalError.length
+                clip: true
+                ColumnLayout {
+                    id: otherRequestRows
+                    width: Math.max(0, otherRequestsScroll.availableWidth)
+                    Repeater {
+                        objectName: "otherAppRequestAccountsRepeater"
+                        model: root.otherAppRequestAccounts
+                        DialogActionButton {
+                            required property var modelData
+                            objectName: "switchToRequestAccountButton"
+                            Layout.fillWidth: true
+                            text: "Switch to " + modelData.name + " · " + modelData.count
+                            visualRole: !root.appApprovalRecords.length && root.otherAppRequestAccounts.length === 1 ? "primary" : "secondary"
+                            enabled: root.pendingListsAvailable && !root.backgroundSyncBusy && !root.approvalError.length
+                            onClicked: root.switchToRequestAccount(modelData.accountId,modelData.accountKind)
+                        }
+                    }
+                }
+            }
+            Text {
+                Layout.fillWidth: true
+                visible: root.otherAppRequestAccounts.length > 0 && !root.approvalError.length
+                text: "Switch accounts, then open Requests there to review."
+                color: root.secondary
+                font.pixelSize: 11
+                wrapMode: Text.Wrap
+            }
+            Text {
+                Layout.fillWidth: true
+                visible: root.unknownAppRequestCount > 0 && !root.approvalError.length
+                text: "Some request accounts are unavailable. Refresh the wallet before reviewing them."
+                color: root.secondary
+                font.pixelSize: 11
                 wrapMode: Text.Wrap
             }
             RowLayout {
@@ -14973,7 +15087,7 @@ Rectangle {
                     Layout.fillWidth: true
                     text: "Review request"
                     visualRole: "primary"
-                    visible: root.appApprovalRecords.length > 0 && !root.privacyMode && !root.approvalError.length
+                    visible: root.appApprovalRecords.length === 1 && !root.privacyMode && !root.approvalError.length
                     enabled: visible && root.pendingListsAvailable
                     onClicked: {
                         emptyRequestsDialog.close()

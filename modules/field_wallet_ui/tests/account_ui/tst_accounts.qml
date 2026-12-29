@@ -2218,7 +2218,7 @@ Item {
             compare(requests.Accessible.name, "Requests: none pending")
             verify(Math.abs(requests.height - send.height) < 1 && Math.abs(requests.width - send.width) < 1)
             fakeBackend.approvalTransactionsJson = JSON.stringify([{
-                requestId: "5", accountId: "11".repeat(32), destinationAccountId: "22".repeat(32),
+                requestId: "5", accountId: fakeBackend.accountId, destinationAccountId: "22".repeat(32),
                 amountLe16Hex: "e8030000000000000000000000000000", type: "public_native_transfer",
                 accountKind: "public", moduleName: "app_a", moduleInstance: ""}])
             tryVerify(function() { return requests.enabled && requests.pending && requests.primaryAction })
@@ -2226,6 +2226,51 @@ Item {
             compare(requests.background.color, send.background.color)
             fakeBackend.approvalTransactionsJson = "[]"
             tryVerify(function() { return requests.enabled && !requests.pending })
+        }
+
+        function test_appRequestsRemainAccountScopedWithExplicitHandoff() {
+            var original = fakeBackend.accountsJson, owner=fakeBackend.accountId, kind=fakeBackend.accountKind
+            var priv="31".repeat(32), pub="32".repeat(32)
+            var request={requestId:"93",type:"public_program_proposal",accountKind:"public",accountId:pub,
+                publicProgramId:"33".repeat(32),instructionBytes:2,effectPreview:{kind:"raw_instruction",instructionHex:"0a0b",instructionBytes:2},moduleName:"testimonial",moduleInstance:""}
+            var second=Object.assign({},request,{requestId:"94",moduleName:"other app"})
+            fakeBackend.accountsJson=JSON.stringify([{accountId:priv,accountKind:"private",name:"Private account 2"},{accountId:pub,accountKind:"public",name:"Public account 1"}])
+            fakeBackend.accountId=priv;fakeBackend.accountKind="private"
+            fakeBackend.approvalTransactionsJson=JSON.stringify([request,second])
+            var requests=findChild(view,"pendingProviderApprovalButton"), dialog=findChild(view,"emptyRequestsDialog")
+            try {
+                tryVerify(function(){return requests.pending && !requests.primaryAction && requests.enabled})
+                compare(view.appApprovalRecords.length,0)
+                compare(view.otherAppRequestCount,2)
+                mouseClick(requests);tryCompare(dialog,"opened",true)
+                verify(!view.approvalVisible)
+                compare(findChild(view,"emptyRequestsMessage").text,"No pending requests for this account.")
+                compare(findChild(view,"otherAccountRequestsHeading").text,"Other accounts · 2")
+                var groups=findChild(view,"otherAppRequestAccountsRepeater")
+                tryCompare(groups,"count",1)
+                var switchButton=groups.itemAt(0)
+                verify(switchButton.enabled && switchButton.text.indexOf("Public account 1")>=0)
+                tryVerify(function(){return switchButton.width >= dialog.availableWidth - 10})
+                compare(switchButton.visualRole,"primary")
+                switchButton.clicked();tryCompare(fakeBackend,"accountId",pub)
+                fakeBackend.accountKind="public" // production updates kind along with selected id
+                tryCompare(dialog,"opened",false)
+                tryVerify(function(){return requests.enabled && requests.primaryAction})
+                verify(!view.approvalVisible)
+                mouseClick(requests);tryCompare(dialog,"opened",true)
+                var list=findChild(view,"accountAppRequestsRepeater")
+                tryCompare(list,"count",2)
+                list.itemAt(1).clicked()
+                tryVerify(function(){return view.approvalVisible})
+                compare(view.activeApproval.requestId,"94")
+                fakeBackend.accountId=priv;fakeBackend.accountKind="private"
+                tryVerify(function(){return !view.approvalVisible})
+                verify(!view.activeApproval)
+                compare(fakeBackend.executes,0)
+            } finally {
+                dialog.close();view.openedProviderApprovalKey="";view.selectedApprovalRequestId=""
+                fakeBackend.approvalTransactionsJson="[]";fakeBackend.accountId=owner;fakeBackend.accountKind=kind;fakeBackend.accountsJson=original
+            }
         }
 
         function test_walletTokenDraftIndicatorIsSeparateFromAppRequests() {
@@ -2334,7 +2379,7 @@ Item {
             compare(findChild(view, "emptyRequestsMessage").text, "App requests could not be checked.")
             fakeBackend.approvalError = ""
             fakeBackend.approvalTransactionsJson = JSON.stringify([{
-                requestId: "5", accountId: "11".repeat(32), destinationAccountId: "22".repeat(32),
+                requestId: "5", accountId: fakeBackend.accountId, destinationAccountId: "22".repeat(32),
                 amountLe16Hex: "e8030000000000000000000000000000", type: "public_native_transfer",
                 accountKind: "public", moduleName: "app_a", moduleInstance: ""}])
             tryVerify(function() { return review.visible && review.enabled && requests.pending })
@@ -2884,7 +2929,7 @@ Item {
             compare(requests.background.color, Qt.color("#080F1B"))
             // Requests pending: active like Send, violet dot.
             fakeBackend.approvalTransactionsJson = JSON.stringify([{
-                requestId: "6", accountId: "11".repeat(32), destinationAccountId: "22".repeat(32),
+                requestId: "6", accountId: fakeBackend.accountId, destinationAccountId: "22".repeat(32),
                 amountLe16Hex: "e8030000000000000000000000000000", type: "public_native_transfer",
                 accountKind: "public", moduleName: "app_a", moduleInstance: ""}])
             tryVerify(function() { return requests.enabled })
@@ -4073,6 +4118,7 @@ Item {
             fakeBackend.walletState = "open"
         }
         function test_approvalExecuteIsInertWhileSubmissionDisabled() {
+            fakeBackend.accountId = "11".repeat(32)
             fakeBackend.approvalTransactionsJson = JSON.stringify([{
                 requestId: "3", accountId: "11".repeat(32), destinationAccountId: "22".repeat(32),
                 amountLe16Hex: "e8030000000000000000000000000000", kind: "public", status: "pending",
@@ -4096,6 +4142,7 @@ Item {
         function test_providerApprovalFullWidthIdentityAndFooter() {
             fakeBackend.lastRejectedProviderId = ""
             var id = "18446744073709551615"
+            fakeBackend.accountId = "11".repeat(32)
             fakeBackend.approvalTransactionsJson = JSON.stringify([{
                 requestId: id, accountId: "11".repeat(32),
                 destinationAccountId: "22".repeat(32),
@@ -4128,6 +4175,7 @@ Item {
             fakeBackend.lastRejectedProviderId = ""
             fakeBackend.walletExecutionAvailable = true
             fakeBackend.walletProviderTransferAvailable = true
+            fakeBackend.accountId = "11".repeat(32)
             fakeBackend.approvalTransactionsJson = JSON.stringify([{
                 requestId: "41", type: "public_program_proposal", accountKind: "public",
                 accountId: "11".repeat(32), publicProgramId: "22".repeat(32),
@@ -4311,7 +4359,7 @@ Item {
                 sourceCommit:"1a549ea9ef0044ca08f8b4926b85b28bdaf93010", headerSha256:"904486403cb7f9903d24bda330f506cb6265e4c141373c9e74324bc9f58730ce",
                 registrySnapshotSha256:"aa".repeat(32),registryStatus:"not_registered"}
             fakeBackend.zoneBindingJson=JSON.stringify({code:"zone_already_bound",pendingReopen:false,zoneId:zone})
-            if(data.wallet){fakeBackend.accountId=signer;fakeBackend.accountKind="public"}
+            fakeBackend.accountId=signer;fakeBackend.accountKind="public"
             fakeBackend.approvalTransactionsJson=JSON.stringify([{requestId:"51",type:"public_program_proposal",
                 accountKind:"public",accountId:signer,publicProgramId:program,tokenDefinition:definition,
                 instructionBytes:49,effectPreview:{kind:"raw_instruction",instructionHex:instruction,instructionBytes:49},
@@ -4394,6 +4442,7 @@ Item {
             fakeBackend.zoneBindingJson = JSON.stringify({code:"zone_already_bound", pendingReopen:false, zoneId:zone})
             fakeBackend.clearApprovalProgramVerification()
             fakeBackend.programVerificationCalls = 0
+            fakeBackend.accountId = "11".repeat(32)
             fakeBackend.approvalTransactionsJson = JSON.stringify([{
                 requestId:"51", type:"public_program_proposal", accountKind:"public",accountId:"11".repeat(32),
                 publicProgramId:program, instructionBytes:2,effectPreview:{kind:"raw_instruction",instructionHex:"0a0b",instructionBytes:2},
@@ -4840,7 +4889,7 @@ Item {
             var route=data.route, link=route==="private_token_receive_link_v1", foreign=data.recipientKind==="foreign_private", initializing=route==="private_token_initialize_v1"||link
             var walletMode=initializing||data.wallet===true
             if(initializing){if(!link)recipient=definition;units=""}
-            if(walletMode){fakeBackend.accountId=source;fakeBackend.accountKind=data.sourceKind}
+            fakeBackend.accountId=source;fakeBackend.accountKind=data.sourceKind
             var bytes=initializing?"01"+definition:"02"+recipient+units
             fakeBackend.zoneBindingJson=JSON.stringify({code:"zone_already_bound",pendingReopen:false,zoneId:zone})
             fakeBackend.privateTokenReviewCalls=0
@@ -4942,6 +4991,7 @@ Item {
         function test_appTransferIsReviewedInSendFromTheRequestedAccount() {
             var zone = "ab".repeat(32)
             var previousAccount = fakeBackend.accountId
+            var previousAccounts = fakeBackend.accountsJson
             fakeBackend.zoneBindingJson = JSON.stringify({code: "zone_already_bound",
                 pendingReopen: false, zoneId: zone})
             fakeBackend.walletExecutionAvailable = true
@@ -4954,9 +5004,22 @@ Item {
             try {
                 fakeBackend.adoptCalls = []
                 fakeBackend.prepareCalls = []
+                fakeBackend.accountsJson = JSON.stringify([{accountId:previousAccount,accountKind:"public",name:"Public account 2"},{accountId:payer,accountKind:"public",name:"Public account 1"}])
                 fakeBackend.approvalTransactionsJson = JSON.stringify([a])
                 var pending = findChild(view, "pendingProviderApprovalButton")
                 tryVerify(function() { return pending.visible && pending.enabled })
+                mouseClick(pending)
+                var otherDialog=findChild(view,"emptyRequestsDialog")
+                tryCompare(otherDialog,"opened",true)
+                verify(!view.approvalVisible)
+                verify(!pending.primaryAction && pending.pending)
+                var handoff=null
+                tryVerify(function(){var list=findChild(view,"otherAppRequestAccountsRepeater");handoff=list ? list.itemAt(0) : null;return handoff && handoff.enabled && handoff.text.indexOf("Public account 1")>=0})
+                handoff.clicked()
+                tryCompare(fakeBackend,"accountId",payer)
+                tryCompare(otherDialog,"opened",false)
+                verify(!view.approvalVisible) // switching cannot open or approve the request
+                tryVerify(function(){return pending.enabled && pending.primaryAction})
                 mouseClick(pending)
                 tryVerify(function() { return view.approvalVisible })
                 var button = findChild(view, "approvalReviewInSendButton")
@@ -4965,11 +5028,8 @@ Item {
                 tryCompare(publisher, "visible", true)
                 compare(publisher.textFormat, Text.PlainText)
                 compare(publisher.text, "Publisher verification: unavailable\nThe installed app has not been verified against an LNS publisher.")
-                // Another account is selected: switch first.
+                // The signer is now the selected account; review is enabled.
                 tryCompare(button, "visible", true)
-                verify(!button.enabled)
-                compare(hint.text, "Switch to the requested account to review and send this request.")
-                fakeBackend.accountId = payer
                 tryCompare(button, "enabled", true)
                 var approvalViewport = findChild(view, "providerApprovalViewport")
                 // Bring the action into the scrollable viewport before clicking.
@@ -5016,6 +5076,7 @@ Item {
                 findChild(view, "approvalLaterButton").clicked()
             } finally {
                 fakeBackend.accountId = previousAccount
+                fakeBackend.accountsJson = previousAccounts
                 fakeBackend.approvalTransactionsJson = "[]"
             }
         }
@@ -5203,12 +5264,11 @@ Item {
                 fakeBackend.approvalTransactionsJson = JSON.stringify([a])
                 tryVerify(function() { return pending.visible && pending.enabled })
                 mouseClick(pending)
-                tryVerify(function() { return view.approvalVisible })
-                verify(view.appTransferAdoptable)
-                tryCompare(button, "visible", true)
-                verify(!button.enabled)   // the selected account is public
+                var otherDialog=findChild(view,"emptyRequestsDialog")
+                tryCompare(otherDialog,"opened",true)
+                verify(!view.approvalVisible) // wrong account kind cannot review
                 verify(!view.reviewAppTransferInSend())
-                findChild(view, "approvalLaterButton").clicked()
+                otherDialog.close()
             } finally {
                 fakeBackend.accountId = previousAccount
                 fakeBackend.walletForeignPrivateSendAvailable = false
@@ -5263,6 +5323,7 @@ Item {
             var a = {requestId: "18446744073709551615", accountId: "11".repeat(32),
                 destinationAccountId: "22".repeat(32), amountLe16Hex: "e8030000000000000000000000000000",
                 type: "public_native_transfer", accountKind: "public", moduleName: "app_a", moduleInstance: "instance"}
+            fakeBackend.accountId = a.accountId
             fakeBackend.approvalTransactionsJson = JSON.stringify([a])
             var pending = findChild(view, "pendingProviderApprovalButton")
             tryVerify(function() { return pending.visible && pending.enabled })
@@ -5322,6 +5383,7 @@ Item {
         }
         function test_providerApprovalNeverOffersExecutionOrAPin() {
             fakeBackend.keycardAccountId = "11".repeat(32)
+            fakeBackend.accountId = "11".repeat(32)
             fakeBackend.approvalTransactionsJson = JSON.stringify([{
                 requestId: "4", accountId: "11".repeat(32), destinationAccountId: "22".repeat(32),
                 amountLe16Hex: "e8030000000000000000000000000000", kind: "public", status: "pending",
