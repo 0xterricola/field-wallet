@@ -1,0 +1,5 @@
+timeout 10000
+step Close empty draft message
+expectvisible emptyDraftsClose
+click emptyDraftsClose
+expectgone emptyDraftsDialog

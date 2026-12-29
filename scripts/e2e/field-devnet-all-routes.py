@@ -208,8 +208,13 @@ def run_routes(field, state):
                        f"{name}: reviewed reserve {charge} exceeds the harness budget {PRIVATE_RESERVE_BUDGET}")
             fl.require(before_sender >= amount + int(charge),
                        f"{name}: harness funding insufficient: balance {before_sender} < amount {amount} + reserve {charge}")
-        if flag == "--accept-max-charge" and approve_extra:
-            charge = approve_extra[1]
+        if name.startswith("R1 "):
+            terms = review["feeReview"]
+            fl.require(terms.get("estimateUnavailable") is False and
+                       terms.get("limitChosenBy") == "network_buffer" and
+                       int(terms["feeAtHead"]) > 0 and
+                       int(terms["feeAtHead"]) == int(terms["reserveAtHead"]) <= int(charge),
+                       "R1: missing or inconsistent verified network fee")
         code, sent = field("approve", request, flag, str(charge))
         fl.require(code == 0 and sent.get("state") == "submitted", f"{name}: not submitted: {sent.get('error')} {sent.get('code')}")
         # No duplicate submission.
@@ -229,11 +234,12 @@ def run_routes(field, state):
         return {"route": name, "requestId": request, "txHash": sent.get("txHash"),
                 "amount": amount, "senderDebit": debit, "approvedFee": int(charge),
                 "feeKind": "private" if flag == "--accept-reserve" else "public",
+                "feeCharged": debit - amount, "reviewedNetworkFee": review["feeReview"].get("feeAtHead"),
                 "duplicateApprovalRefused": True, "before": before_credit}
 
-    # R1 public -> public (Public Send at a user maximum)
+    # R1 public -> public (Public Send with verified network quote)
     r = field_side("R1 public->public", p1, ["--to", p2], amounts["R1"], "--accept-max-charge",
-                   lambda: field.balance(p2), approve_extra=["--max-fee", "5000"])
+                   lambda: field.balance(p2), approve_extra=["--fee-buffer", "10"])
     after = field.balance(p2)
     fl.require(after - r["before"] == amounts["R1"], "R1: recipient credit is not exact")
     receipt.append(dict(r, recipientCredit=after - r["before"]))

@@ -26,6 +26,7 @@
 
 #include <optional>
 #include <string>
+#include <vector>
 
 #include <nlohmann/json.hpp>
 
@@ -37,6 +38,7 @@ enum class FeeKind { Public, Private };
 enum class TransferRoute {
     PublicTransaction,   // transfer_public
     PrivacyPreserving,   // transfer_deshielded / _shielded_owned / _private_owned
+    PublicPendingCredit, // bound foreign private recipient, public sender
 };
 
 struct DeclaredFee {
@@ -57,6 +59,10 @@ struct DryRunReport {
     std::string headroom_reserve;
     std::string cycles;
     std::string wire_bytes;
+    // Optional quote context from this very dry run; not journaled or used
+    // for execution. Missing data means next-block coverage is unknown.
+    std::string base_fee_exec, base_fee_stor;
+    std::string next_base_fee_exec_ceiling, next_base_fee_stor_ceiling;
 };
 
 struct FeeReview {
@@ -95,6 +101,51 @@ inline const char* feeReviewErrorCode(FeeReviewError error)
 }
 
 namespace detail {
+
+// LEZ Core's canonical text for a 32-byte account id (Bitcoin alphabet,
+// one '1' per leading zero byte), as it writes a declared fee's payer.
+inline std::optional<std::string> base58AccountId(const std::string& hex64)
+{
+    static const char kAlphabet[] =
+        "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+    if (hex64.size() != 64)
+        return std::nullopt;
+    std::vector<unsigned char> bytes;
+    for (std::size_t i = 0; i < 64; i += 2) {
+        unsigned value = 0;
+        for (std::size_t j = i; j < i + 2; ++j) {
+            const char c = hex64[j];
+            unsigned digit;
+            if (c >= '0' && c <= '9') digit = static_cast<unsigned>(c - '0');
+            else if (c >= 'a' && c <= 'f') digit = static_cast<unsigned>(c - 'a' + 10);
+            else if (c >= 'A' && c <= 'F') digit = static_cast<unsigned>(c - 'A' + 10);
+            else return std::nullopt;
+            value = value * 16 + digit;
+        }
+        bytes.push_back(static_cast<unsigned char>(value));
+    }
+    std::size_t zeros = 0;
+    while (zeros < bytes.size() && bytes[zeros] == 0)
+        ++zeros;
+    std::vector<unsigned char> digits;   // base 58, least significant first
+    for (const unsigned char b : bytes) {
+        unsigned carry = b;
+        for (auto& d : digits) {
+            carry += static_cast<unsigned>(d) * 256;
+            d = static_cast<unsigned char>(carry % 58);
+            carry /= 58;
+        }
+        while (carry > 0) {
+            digits.push_back(static_cast<unsigned char>(carry % 58));
+            carry /= 58;
+        }
+    }
+    std::string out(zeros, '1');
+    for (auto it = digits.rbegin(); it != digits.rend(); ++it)
+        out += kAlphabet[*it];
+    return out;
+}
+
 
 inline bool decimalWithin(const std::string& value, const char* max)
 {
@@ -297,8 +348,13 @@ inline FeeReviewResult parseFeeReview(const std::string& payload)
         return {std::nullopt, FeeReviewError::MissingReport, {}};
 
     const auto state = report->find("fee_state");
-    if (state != report->end() && state->is_object())
+    if (state != report->end() && state->is_object()) {
         detail::read(*state, "height", parsed.fee_state_height, isU64Decimal);
+        detail::read(*state, "base_fee_exec", parsed.base_fee_exec, isU64Decimal);
+        detail::read(*state, "base_fee_stor", parsed.base_fee_stor, isU64Decimal);
+        detail::read(*state, "next_base_fee_exec_ceiling", parsed.next_base_fee_exec_ceiling, isU64Decimal);
+        detail::read(*state, "next_base_fee_stor_ceiling", parsed.next_base_fee_stor_ceiling, isU64Decimal);
+    }
 
     const auto revert = report->find("revert_reason");
     if (revert == report->end() || !(revert->is_null() || revert->is_string()))
@@ -334,6 +390,7 @@ inline std::string pinnedFeeParamsJson(const FeeReview& review, TransferRoute ro
     nlohmann::json params = {{"tip", fee.tip}};
 
     if (fee.kind == FeeKind::Public) {
+        if (route == TransferRoute::PublicPendingCredit && fee.gas_limit != "0") return {};
         if (route == TransferRoute::PrivacyPreserving) {
             if (!isU64Decimal(fee.gas_limit))
                 return {};
@@ -356,7 +413,7 @@ inline std::string pinnedFeeParamsJson(const FeeReview& review, TransferRoute ro
     }
 
     // Payer selection exists only for privacy-preserving sends.
-    if (route == TransferRoute::PrivacyPreserving) {
+    if (route == TransferRoute::PrivacyPreserving || route == TransferRoute::PublicPendingCredit) {
         params["payer"] = fee.payer;
         params["payer_is_public"] = fee.kind == FeeKind::Public;
     }
@@ -448,6 +505,8 @@ struct UserMaximumReview {
     std::string payer;              // canonical Base58 id of the sender
     std::string max_fee;            // u128 decimal, nonzero: the approved maximum
     std::string fee_state_height;   // from get_fee_state at review (unsigned read)
+    std::string quote_nonce;        // optional admitted-model sender nonce
+    std::string quote_zone;         // optional admitted-model verified zone
 };
 
 inline bool isUserMaximumFee(const std::string& value)
@@ -458,7 +517,9 @@ inline bool isUserMaximumFee(const std::string& value)
 inline bool userMaximumReviewValid(const UserMaximumReview& review)
 {
     return detail::isAccountText(review.payer) && isUserMaximumFee(review.max_fee) &&
-           isU64Decimal(review.fee_state_height);
+           isU64Decimal(review.fee_state_height) &&
+           ((review.quote_nonce.empty() && review.quote_zone.empty()) ||
+            (isU128Decimal(review.quote_nonce) && detail::isAccountText(review.quote_zone)));
 }
 
 // The only fee parameters of the submission: the approved maximum and a zero
@@ -490,18 +551,27 @@ inline FeeCheck checkUserMaximumSubmittedFee(
 
 inline nlohmann::json userMaximumReviewToJson(const UserMaximumReview& review)
 {
-    return {{"payer", review.payer}, {"max_fee", review.max_fee},
-            {"fee_state_height", review.fee_state_height}};
+    nlohmann::json out = {{"payer", review.payer}, {"max_fee", review.max_fee},
+                          {"fee_state_height", review.fee_state_height}};
+    if (!review.quote_nonce.empty()) {
+        out["quote_nonce"] = review.quote_nonce;
+        out["quote_zone"] = review.quote_zone;
+    }
+    return out;
 }
 
 inline std::optional<UserMaximumReview> userMaximumReviewFromJson(const nlohmann::json& value)
 {
-    if (!value.is_object() || value.size() != 3)
+    if (!value.is_object() || (value.size() != 3 && value.size() != 5))
         return std::nullopt;
     UserMaximumReview review;
     if (!detail::read(value, "payer", review.payer, detail::isAccountText) ||
         !detail::read(value, "max_fee", review.max_fee, isUserMaximumFee) ||
         !detail::read(value, "fee_state_height", review.fee_state_height, isU64Decimal))
+        return std::nullopt;
+    if (value.size() == 5 &&
+        (!detail::read(value, "quote_nonce", review.quote_nonce, isU128Decimal)
+         || !detail::read(value, "quote_zone", review.quote_zone, detail::isAccountText)))
         return std::nullopt;
     return review;
 }

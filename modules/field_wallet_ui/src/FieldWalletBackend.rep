@@ -18,6 +18,9 @@ class FieldWalletBackend
     PROP(QString accountsJson READONLY)
     PROP(bool accountsLoaded READONLY)
     PROP(bool accountBusy READONLY)
+    // A same-account Assets refresh never reloads or clears the inventory.
+    PROP(bool assetsRefreshInFlight READONLY)
+    PROP(QString assetsRefreshError READONLY)
     PROP(QString accountId READONLY)
     PROP(QString accountKind READONLY)
     PROP(QString balanceRaw READONLY)
@@ -38,7 +41,12 @@ class FieldWalletBackend
     // sync_freshness.h): "" (no wallet), never, syncing, synced, stale or
     // failed. A balance read never changes it. Not a spendability signal:
     // Core rechecks private sync before every private route.
+    PROP(bool backgroundSyncInFlight READONLY)
+    PROP(bool executionStatusPending READONLY)
     PROP(QString privateSyncState READONLY)
+    // Verified, durably saved block cursor and observed chain tip.
+    PROP(QString privateScanProgressJson READONLY)
+    PROP(bool privateScanInFlight READONLY)
     PROP(double privateLastSyncedMs READONLY)
     PROP(QString privateSyncFailureCode READONLY)
     // The reviewed explorer for the verified official testnet zone, or ""
@@ -64,6 +72,8 @@ class FieldWalletBackend
     PROP(QString sendFeeReviewJson READONLY)
     PROP(QString walletTransactionsJson READONLY)
     PROP(QString walletTransactionsError READONLY)
+    // True after the scoped initial Activity read resolves, including failure.
+    PROP(bool walletActivityLoaded READONLY)
     // Correlated snapshot for headless journal inspection; separate from the UI cache.
     PROP(QString walletHistoryInspection READONLY)
     PROP(bool walletPollBusy READONLY)
@@ -125,20 +135,25 @@ class FieldWalletBackend
     PROP(QString recipientReadinessJson READONLY)
     PROP(QString receiveInitialKeyJson READONLY)
     PROP(QString receivePrivateKeysJson READONLY)
+    // Wallet-only inbox snapshots. Receipt quotes are ephemeral and are cleared
+    // when the account, wallet, zone or dialog changes. No message bytes.
+    PROP(QString privateInboxJson READONLY)
+    PROP(bool privateInboxBusy READONLY)
+    PROP(bool privateInboxRefreshPending READONLY)
+    PROP(QString privateReceiptReviewJson READONLY)
+    PROP(QString privateReceiptOutcomeJson READONLY)
+    PROP(bool privateReceiptBusy READONLY)
     // Release route policy (ReleaseRoutes.h) and routes official Core 0.8.1
     // cannot carry (first credit: no initial-key send; provider execution).
     PROP(QString releaseRoutesJson READONLY)
     PROP(bool walletExternalFirstCreditAvailable READONLY)
     PROP(bool walletProviderTransferAvailable READONLY)
     PROP(QString tokenTransferPreflightJson READONLY)
+    PROP(QString associatedTokenRecipientJson READONLY)
     PROP(QString tokenPendingTransactionsJson READONLY)
     PROP(QString approvalFeeReviewJson READONLY)
     PROP(QString approvalProgramVerificationJson READONLY)
     PROP(bool approvalProgramVerificationBusy READONLY)
-    PROP(QString testimonialReviewJson READONLY)
-    PROP(QString testimonialPublicationJson READONLY)
-    PROP(bool testimonialBusy READONLY)
-    PROP(bool testimonialCheckBusy READONLY)
 
     // Fungible tokens (read-only). tokenDiscoveryJson is the latest
     // discovery: {"state":"checking"|"ready"|"unable_to_verify", ...}.
@@ -150,9 +165,13 @@ class FieldWalletBackend
     PROP(QString tokenDiscoveryJson READONLY)
     PROP(QString trackedAssetsJson READONLY)
     PROP(QString trackedAssetsError READONLY)
+    // True after the scoped tracked holdings read resolves, including empty/error.
+    PROP(bool trackedAssetsLoaded READONLY)
 
     PROP(QString approvalTransactionsJson READONLY)
     PROP(bool approvalBusy READONLY)
+    PROP(bool approvalSubmitting READONLY)
+    PROP(bool approvalStatusUncertain READONLY)
     PROP(QString approvalError READONLY)
     PROP(QString approvalResult READONLY)
     PROP(QString connectionSnapshotJson READONLY)
@@ -192,6 +211,11 @@ class FieldWalletBackend
     SLOT(void refreshRecipientReadiness(QString recipient))
     SLOT(void refreshReceiveInitialKey(QString accountId))
     SLOT(void refreshReceivePrivateKeys(QString accountId))
+    SLOT(void refreshPrivateInbox(QString accountId))
+    SLOT(void reviewPrivateReceipt(QString accountId, QString position, QString payerId, QString bufferPercent))
+    SLOT(void claimPrivateReceipt(QString accountId, QString position, QString approvalDigest))
+    SLOT(void checkPrivateReceipt(QString accountId, QString position))
+    SLOT(void clearPrivateReceiptReview())
     SLOT(void clearTokenTransferPreflight())
     SLOT(void preflightTokenTransfer(QString recipientAddress, QString amountRaw))
     SLOT(void prepareTokenInitialization())
@@ -201,6 +225,14 @@ class FieldWalletBackend
     SLOT(void cancelPendingTokenInitialization(qulonglong requestId))
     SLOT(void resumePendingTokenInitialization(qulonglong requestId))
     SLOT(void prepareTokenTransfer())
+    SLOT(void resolveAssociatedTokenRecipient(QString owner, QString destinationKind))
+    SLOT(void clearAssociatedTokenRecipient())
+    SLOT(void prepareAssociatedTokenCall(QString operation, QString sourceKind, QString destinationKind, QString destinationOwner, QString units))
+    SLOT(void prepareAssociatedPrivateTokenCall(QString recipientOrLink, QString units, QString route))
+    SLOT(void prepareOwnedPrivateTokenTransfer(QString recipient, QString units))
+    SLOT(void prepareForeignPrivateTokenTransfer(QString receiveRequest, QString units))
+    SLOT(void prepareTokenReceiveLink(QString payerId))
+    SLOT(void loadTokenReceiveLink())
     SLOT(void reviewTokenTransferWithTip(QString tipBaseUnits))
     SLOT(void executeTokenTransfer(QString attemptId))
     SLOT(void cancelPendingTokenTransfer(qulonglong requestId))
@@ -211,11 +243,11 @@ class FieldWalletBackend
     SLOT(void reviewWalletSendWithTip(qulonglong requestId, QString tipBaseUnits))
     SLOT(void verifyApprovalProgramSource(QString requestId, QString programId, QString zoneId))
     SLOT(void clearApprovalProgramVerification())
-    SLOT(void reviewWalletTestimonial(QString text, QString username, QString maxFee))
-    SLOT(void reviewAppTestimonial(QString requestId, QString programId, QString zoneId, QString payer, QString text, QString username, QString maxFee))
-    SLOT(void publishTestimonial(QString requestId, QString maxFee))
-    SLOT(void checkTestimonialPublication(QString requestId))
-    SLOT(void clearTestimonialReview())
+    SLOT(void reviewApprovalProgramFee(QString requestId, int bufferPercent))
+    SLOT(void clearApprovalProgramFee())
+    SLOT(void reviewOwnedPrivateTokenFee(QString requestId, int bufferPercent))
+    SLOT(void executeOwnedPrivateToken(QString requestId, QString digest))
+    SLOT(void executeApprovalProgram(QString requestId, QString digest))
 
     SLOT(void refreshKeycard())
     SLOT(void connectKeycard(QString pin))
@@ -232,6 +264,8 @@ class FieldWalletBackend
 
     SLOT(void cancelPendingWalletTransaction(qulonglong requestId))
     SLOT(void reviewWalletSend(qulonglong requestId))
+    SLOT(void reviewWalletSendWithBuffer(qulonglong requestId, quint32 percent))
+    SLOT(void reviewShieldingAtMaximum(qulonglong requestId, quint32 percent, QString maximum))
     SLOT(void reviewWalletSendWithMaximum(qulonglong requestId, QString maxFee))
     SLOT(void executeWalletSend(QString attemptId, qulonglong requestId))
     SLOT(void resumePendingWalletSend(qulonglong requestId))
@@ -252,6 +286,7 @@ class FieldWalletBackend
     SLOT(void rejectConnection(QString reviewedSnapshot, QString requestId))
     // Revokes every grant the app holds in the listed wallet and zone.
     SLOT(void disconnectApp(QString reviewedSnapshot, QString moduleName, QString moduleInstance))
+    SLOT(void setForegroundActive(bool active))
     SLOT(void refreshExecutionAvailability())
     SLOT(void rejectTransaction(QString requestId))
     SLOT(void executeTransaction(QString requestId, QString confirmationToken))

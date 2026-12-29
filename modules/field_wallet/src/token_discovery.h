@@ -13,6 +13,20 @@
 
 namespace field {
 
+// Legacy external receive requests reconstruct a historical commitment
+// for an initialized, zero-token holding from the default private state.
+// A zero native/token balance is not enough: the entire actor list must
+// be empty and the account nonce must still be zero. The caller is
+// responsible for a successful, owned, synchronized private-state read.
+inline const char* privateTokenReceiveLinkSetupState(const std::string& raw)
+{
+    if (!isLezPublicAccountJson(raw))
+        return "unable_to_verify";
+    const auto account = nlohmann::json::parse(raw);
+    return account["nonce"] == "0" && account["actor_states"].empty()
+        ? "eligible" : "requires_fresh_account";
+}
+
 inline std::optional<std::string> tokenActorData(
     const std::string& raw,
     const std::string& program)

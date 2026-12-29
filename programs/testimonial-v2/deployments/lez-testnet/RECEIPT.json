@@ -1,0 +1,147 @@
+{
+  "schemaVersion": 1,
+  "network": "LEZ testnet (official)",
+  "zoneId": "52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb",
+  "program": {
+    "id": "6styXkgQQfpLAMsdXUheLntaMGvmbMRSjVv7SmLB5d23",
+    "idHex": "57543e368ce8040ed1f93a10ab6f66e852b8cf8529e252f83d96ffe1e257d0ec",
+    "name": "field_testimonial",
+    "version": "2.0.0",
+    "imageId": "31d20c271b8328c6b22b59932c7ef2a1e1157e273a71d834e8764b0e2a2ad6c5",
+    "immutable": true,
+    "firstSegment": "GWtaQs5QYo9RxRYvs3io1ntFhVbNGtUBprW9ennFZL4d",
+    "firstSegmentHex": "e68776efabdf27c2cecd22c482985aeed565b7187ddbea87c71ee60ec94cd73e"
+  },
+  "registry": {
+    "program": "6yM4pBfzJfKFXGzrnUF4GPurGfCnVDYRJfdnCqDLGiCP",
+    "programHex": "58b9a5faab50416a4b0bdb78b5861d2c62dcb604c49249dc5f7792f76f5bf5e0",
+    "entryKind": "deployer",
+    "revision": 2,
+    "bornWithDeploy": true,
+    "frozen": false,
+    "freshness": "fresh",
+    "authorLabel": "lns:terricola",
+    "authorLabelProven": false,
+    "registeredAtMs": 1798066655964,
+    "thirdPartyEntries": 0,
+    "idl": {
+      "cid": "zDvZRwzm75VqgGGEYM6irAn37xkaj37iUHzrJ4SkrujeMoKzhtLu",
+      "sha256": "5900a0d8d26da5fa0df757cbcef70489dc273fe8e70de3fed5236d2ab8d271eb",
+      "size": 808,
+      "format": "spel-v2",
+      "status": "ok",
+      "retrievedFrom": "git",
+      "gitSource": {
+        "repo": "https://github.com/0xterricola/field-wallet",
+        "ref": "55c1042514e3f89b76aebdd8a760368fd24259d3",
+        "path": "programs/testimonial-v2/idl.json"
+      }
+    },
+    "source": {
+      "repo": "https://github.com/0xterricola/field-wallet",
+      "commit": "55c1042514e3f89b76aebdd8a760368fd24259d3",
+      "dockerRoot": "programs/testimonial-v2",
+      "archive": null
+    },
+    "build": {
+      "builder": 1,
+      "image_digest": "7ae0a27fa72b10fb5c1066005bd949ae43dc4ead8a284f2d6572b99c82ab4468",
+      "image_tag": "r0.1.97.0",
+      "risc0_build": "3.0.7",
+      "host_risc0_rust": "1.97.0",
+      "manifest_path": "Cargo.toml",
+      "binary": "field_testimonial_v2",
+      "features": [],
+      "lock_sha256": "7b170716235b00142aa488d852ca987d1aa23f00016b6b9b4bb488c403c9a575",
+      "docker_env": [],
+      "build_hash": "00c70439fba723eb2b32b9fe585bd687049d4740f15f99b9067f76b23fb0fe68"
+    },
+    "updatedAtMs": 1798089395967
+  },
+  "deployment": {
+    "what": "DeployAndRegister",
+    "tx": "c3d169f6797f11c6abec5710da259340fb73a47260d904dad59e40f47b83e5f4",
+    "block": 28064,
+    "txBytes": 1742,
+    "gasLimit": 767012,
+    "simulatedCycles": 511341,
+    "fee": "4104672",
+    "feeReserve": "6926526",
+    "dryRun": false,
+    "confirmedByReadBack": false
+  },
+  "evidence": {
+    "localReceipts": {
+      "deploy.json": {
+        "sha256": "86c126cc6589f7773eb6e34fcf8274a434dce08f74a32be320a6713c94a35d1f"
+      },
+      "registry.json": {
+        "sha256": "825fcd4a75ab7f0f3a5907f0afbf89495306424cf2fa06eeee51a681e3cb0c9c"
+      },
+      "note": "lezreg 0.2.1 output kept by the deployer, outside the repository (testimonial-v2-resume.ePmMYk). Account addresses of the payer, author and signers are omitted here."
+    },
+    "registryReadback": "registry.json: lezreg 0.2.1 `show` read the deployer entry back from the testnet registry as fresh (claimed image == live header image), revision 1, no third-party entries. Revision 2 label update confirmed in block 28338: fresh, immutable image, source and IDL unchanged.",
+    "idlCompatibility": "verified offline: programs/testimonial-v2/idl.json canonicalizes (RFC 8785) to exactly 808 bytes with the registered sha256; lezreg 0.2.1 idl encode/decode and Field's decoder agree on the publish message (scripts/release/tests/test_testimonial_provenance.py, modules/field_wallet/tests/test_program_idl_review.cpp).",
+    "idlRetrieval": {
+      "git": "ok: independently retrieved with lezreg 0.2.1 from the pinned Git commit; canonical 808 bytes and registered SHA-256 matched",
+      "storage": "verified: direct CID download through the existing publisher Storage module, 808 bytes and registered SHA-256 matched; no Git fallback. Independent remote-peer retrieval was not tested."
+    },
+    "imageId": "independently computed from the checksummed original deployable .bin with lezreg image-id (MATCH); canonical rebuild separately matched the registered and live image ID",
+    "canonicalReproduction": {
+      "status": "reproduced",
+      "attempts": [
+        {
+          "date": "2026-12-23",
+          "where": "deployer Mac (Colima)",
+          "result": "did not compile: builder manifest platform, then out of memory during cargo fetch, then a linker failure (Rosetta)"
+        },
+        {
+          "date": "2026-12-23",
+          "where": "Linux x86_64 review environment",
+          "result": "did not start: the pinned builder image (Docker Hub) was not reachable from that environment"
+        },
+        {
+          "date": "2026-12-23",
+          "where": "deployer Mac (Colima, official cached amd64 builder)",
+          "result": "offline verifier failed before compilation: lezreg 0.2.1 rewrites .cargo/config.toml with only the crates.io vendor replacement; pinned Git dependency is then unavailable with network disabled"
+        },
+        {
+          "date": "2026-12-23",
+          "where": "deployer Mac (Colima, official pinned amd64 builder with Rosetta)",
+          "result": "Match: canonical lezreg 0.2.1 verify exited 0; network-disabled compile after locked dependency fetch, source from recorded Git commit"
+        }
+      ],
+      "note": "This is the actual registry verifier result; dependency preparation used public GitHub/crates.io and Docker metadata, not fully offline inputs. The compilation itself was network-disabled. No local verification mark, signing or deployment was requested.",
+      "verification": {
+        "date": "2026-12-23",
+        "tool": "lezreg 0.2.1",
+        "receipt": "CANONICAL_VERIFICATION.json",
+        "sha256": "80f608311820427d0a372a0aa8eeccbacb19c31b7d92f85c4fb4c213dacb9b9b",
+        "rebuiltUserElfSha256": "5875b985633c62ee8b9eb3fbeb51459e6e02323fece818c5929a7fd38813245a",
+        "recordedSourceFileHashesMatch": true
+      }
+    },
+    "storageRetrieval": {
+      "date": "2026-12-23",
+      "tool": "Logos Storage module 3.2.0 downloadToUrl",
+      "cid": "zDvZRwzm75VqgGGEYM6irAn37xkaj37iUHzrJ4SkrujeMoKzhtLu",
+      "sha256": "5900a0d8d26da5fa0df757cbcef70489dc273fe8e70de3fed5236d2ab8d271eb",
+      "size": 808,
+      "gitFallback": false,
+      "publisherStorageNode": true,
+      "independentRemotePeer": false
+    }
+  },
+  "publisherLabelUpdate": {
+    "revision": 2,
+    "label": "lns:terricola",
+    "tx": "0eba43a9b71a35cd23bf75ab6b70246802522cc016a6f30a8ead01d4fe74f530",
+    "block": 28338,
+    "fee": "777840",
+    "feeReserve": "1322451",
+    "freshReadback": true,
+    "imageSourceAndIdlUnchanged": true,
+    "authorMatchesRegisteredLnsOwner": true,
+    "authorLabelProven": false
+  }
+}

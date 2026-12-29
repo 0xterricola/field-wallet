@@ -3,6 +3,8 @@
 
 #include "transaction_request_repository.h"
 #include "transfer_identity.h"
+#include "token_attempt_journal.h"
+#include "token_foreign_private_scope.h"
 
 #include <nlohmann/json.hpp>
 
@@ -31,19 +33,27 @@ public:
         const char* code = nullptr;
     };
 
-    // One open (non-rejected) review per app, wallet and program: the app
+    // One open (non-rejected) review per app, wallet, account and program: the app
     // waits for the user's decision before proposing another call to it.
-    ProgramCallCreateResult createProgramCallReview(const TransactionRequest& request)
+    ProgramCallCreateResult createProgramCallReview(const TransactionRequest& request,
+        const PermissionStore* permissions=nullptr)
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (!writable())
             return {std::nullopt, "request_failed"};
+        if(foreignPrivateTokenRequest(request)&&request.origin==TransactionOrigin::Provider&&
+           (!permissions||!authorizedForeignPrivateTokenSource(*permissions,request.caller_key,request.account_id,
+             request.wallet_storage_path,request.program_zone_id,request.token_route==token_review::kForeignPrivateSource)))
+            return {std::nullopt,"permission_denied"};
         for (const auto& existing : store_.all())
             if (existing.kind == TransactionRequestKind::PublicProgramCallReview &&
                 existing.wallet_storage_path == request.wallet_storage_path &&
+                existing.account_id == request.account_id &&
                 existing.caller_key == request.caller_key &&
                 existing.program_id == request.program_id &&
-                existing.status != TransactionRequestStatus::Rejected)
+                existing.status != TransactionRequestStatus::Rejected &&
+                !(existing.status == TransactionRequestStatus::Included && !existing.private_token_preview &&
+                  !existing.token_definition.empty() && !request.token_definition.empty()))
                 return {std::nullopt, "program_proposal_pending"};
         TransactionRequestStore candidate = store_;
         const auto id = candidate.createProgramCallReview(request);
@@ -171,6 +181,11 @@ public:
         }
 
         return store_.find(id);
+    }
+
+    bool associatedExecutionBlocked(std::uint64_t id) const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return status_!=TransactionStateStatus::Ready || store_.associatedExecutionBlocked(id);
     }
 
     std::vector<TransactionRequest> all() const
@@ -630,6 +645,208 @@ public:
             });
     }
 
+    bool beginOwnedPrivatePreview(uint64_t id)
+    {
+        return persistMutation([&](TransactionRequestStore& store){
+            if(unsafe_||unmatched_quarantine_||!quarantined_.empty())return false;
+            return store.beginOwnedPrivatePreview(id);
+        });
+    }
+
+    bool completeOwnedPrivatePreview(uint64_t id)
+    {
+        return persistMutation([&](TransactionRequestStore& store){
+            if(unsafe_||unmatched_quarantine_||!quarantined_.empty())return false;
+            return store.completeOwnedPrivatePreview(id);
+        });
+    }
+
+    // Certify only the exact wallet-origin Public ATA -> foreign-private
+    // draft, after a refused preflight or lost response, without authorizing
+    // execution. The caller holds the wallet lease and exclusive operation.
+    bool certifiedUnsignedAssociatedForeign(uint64_t id,const std::string& scope,const std::string& zone) const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if(status_!=TransactionStateStatus::Ready||unsafe_||unmatched_quarantine_||!quarantined_.empty()||
+           scope.empty()||zone.empty())return false;
+        const auto q=store_.find(id);
+        if(!q||q->wallet_storage_path!=scope||q->program_zone_id!=zone||
+           q->token_route!=token_review::kAssociatedForeignPrivateRoute||!keylessPublicForeignPreview(*q)||
+           q->status!=TransactionRequestStatus::Pending||q->private_token_preview||q->initial_fee_check_unverified||
+           q->program_approval||q->token_approval||q->private_token_approval||q->foreign_token_approval||
+           q->token_link_approval||q->associated_token_approval||q->associated_private_approval||!q->program_approval_digest.empty()||
+           !q->result.empty()||store_.associatedExecutionBlocked(id))return false;
+        return token_review::noTokenAttemptForRequest(std::filesystem::path(scope).parent_path(),id);
+    }
+
+    // Exact wallet-origin receive-link initialization; no approved attempt or quarantined evidence.
+    bool certifiedUnsignedReceiveLink(uint64_t id,const std::string& scope,const std::string& zone) const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if(status_!=TransactionStateStatus::Ready||unsafe_||unmatched_quarantine_||!quarantined_.empty()||
+           scope.empty()||zone.empty())return false;
+        const auto q=store_.find(id);
+        if(!q||q->wallet_storage_path!=scope||q->program_zone_id!=zone||
+           !receiveLinkTokenRequest(*q)||
+           q->status!=TransactionRequestStatus::Pending||q->private_token_preview||q->initial_fee_check_unverified||
+           q->program_approval||q->token_approval||q->private_token_approval||q->foreign_token_approval||
+           q->token_link_approval||q->associated_token_approval||q->associated_private_approval||!q->program_approval_digest.empty()||
+           !q->result.empty()||store_.associatedExecutionBlocked(id))return false;
+        return token_review::noTokenAttemptForRequest(std::filesystem::path(scope).parent_path(),id);
+    }
+
+    // Exact wallet-origin private source foreign-token payment only.
+    bool certifiedUnsignedPrivateForeign(uint64_t id,const std::string& scope,const std::string& zone) const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if(status_!=TransactionStateStatus::Ready||unsafe_||unmatched_quarantine_||!quarantined_.empty()||
+           scope.empty()||zone.empty())return false;
+        const auto q=store_.find(id);
+        if(!q||q->wallet_storage_path!=scope||q->program_zone_id!=zone||
+           !foreignPrivateTokenRequest(*q)||q->origin!=TransactionOrigin::Wallet||q->token_route!=token_review::kForeignPrivateSource||
+           q->status!=TransactionRequestStatus::Pending||q->private_token_preview||q->initial_fee_check_unverified||
+           q->program_approval||q->token_approval||q->private_token_approval||q->foreign_token_approval||
+           q->token_link_approval||q->associated_token_approval||q->associated_private_approval||!q->program_approval_digest.empty()||
+           !q->result.empty()||store_.associatedExecutionBlocked(id))return false;
+        return token_review::noTokenAttemptForRequest(std::filesystem::path(scope).parent_path(),id);
+    }
+
+    // Trusted local presentation only. The caller must hold the wallet
+    // lease and exclusive operation; this reads no network or wallet keys.
+    const char* unsignedForeignPreviewRecoveryBlocker(uint64_t id,const std::string& scope,const std::string& zone) const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto q=store_.find(id);
+        if(!q||scope.empty()||zone.empty()||q->wallet_storage_path!=scope||q->program_zone_id!=zone)
+            return "preview_scope_unverified";
+        if(unsafe_||unmatched_quarantine_||!quarantined_.empty())return "preview_quarantine";
+        if(!supportsUnsignedForeignPreviewRecovery(*q)||!q->private_token_preview||!q->initial_fee_check_unverified||
+           q->status!=TransactionRequestStatus::Indeterminate)return "preview_phase_unverified";
+        if(!recoverableUnsignedForeignPreview(*q))return "preview_result_unverified";
+        if(!token_review::noTokenAttemptForRequest(std::filesystem::path(scope).parent_path(),id))
+            return "preview_attempt_unverified";
+        return "preview_recovery_pending";
+    }
+
+    bool recoverUnsignedForeignPreview(uint64_t id,const std::string& scope,const std::string& zone){
+        return persistMutation([&](TransactionRequestStore& store){
+            if(unsafe_||unmatched_quarantine_||!quarantined_.empty()||scope.empty()||zone.empty())return false;
+            const auto q=store.find(id);
+            if(!q||q->wallet_storage_path!=scope||q->program_zone_id!=zone||!recoverableUnsignedForeignPreview(*q))return false;
+            if(!token_review::noTokenAttemptForRequest(std::filesystem::path(scope).parent_path(),id))return false;
+            return store.recoverUnsignedForeignPreview(id);
+        });
+    }
+
+    bool beginOwnedPrivateExecution(uint64_t id,const token_review::OwnedPrivateIntent& review,
+                                   const std::string& digest)
+    {
+        return persistMutation([&](TransactionRequestStore& store){
+            if(unsafe_||unmatched_quarantine_||!quarantined_.empty())return false;
+            return store.beginOwnedPrivateExecution(id,review,digest);
+        });
+    }
+
+    // Reserve the existing nonce/request journal before persisting Executing.
+    // A failed persistence leaves a consumed marker and forbids retry.
+    bool beginForeignPrivateExecution(uint64_t id,const token_review::ForeignPrivateIntent& review,
+        const std::string& command,const token_review::ForeignPrivateIntent& fresh,
+        const token_review::ForeignPrivateFreshQuote& evidence,bool deployment,bool mutable_ack,
+        const PermissionStore* permissions=nullptr) {
+        const auto raw=token_review::foreignExecutionDigest(command);if(!raw)return false;
+        const auto& digest=*raw;
+        return persistMutation([&](TransactionRequestStore& store){
+            if(unsafe_||unmatched_quarantine_||!quarantined_.empty())return false;
+            auto q=store.find(id);
+            if(!q)return false;
+            if(q->origin==TransactionOrigin::Provider&&
+               (!permissions||!authorizedForeignPrivateTokenSource(*permissions,q->caller_key,q->account_id,
+                  q->wallet_storage_path,q->program_zone_id,token_review::foreignPrivateSource(review))))return false;
+            if(!store.beginForeignPrivateExecution(id,review,digest))return false;
+            const auto dir=std::filesystem::path(q->wallet_storage_path).parent_path();
+            return token_review::recordAttempt(dir,review,digest,fresh,evidence,true,deployment,mutable_ack);
+        });
+    }
+
+    bool beginAssociatedPrivateExecution(uint64_t id,const token_review::AssociatedPrivateIntent& review,const std::string& command,
+       const token_review::AssociatedPrivateIntent& fresh,const token_review::AssociatedPrivateFreshQuote& evidence,bool deployment,bool mutable_ack,
+       const PermissionStore* permissions=nullptr){
+        if(!command.starts_with(token_review::kAssociatedPrivateAckPrefix))return false;
+        const auto digest=command.substr(std::char_traits<char>::length(token_review::kAssociatedPrivateAckPrefix));
+        if(!isProgramCallId(digest))return false;
+        return persistMutation([&](TransactionRequestStore& store){
+            if(unsafe_||unmatched_quarantine_||!quarantined_.empty())return false;
+            const auto q=store.find(id);if(!q||!associatedPrivateTokenRequest(*q))return false;
+            if(q->origin==TransactionOrigin::Provider){
+                if(!permissions||!authorizedForeignPrivateTokenSource(*permissions,q->caller_key,q->account_id,q->wallet_storage_path,q->program_zone_id,false))return false;
+                if(!token_review::associatedPrivateForeign(review)){
+                    const auto g=permissions->find(q->caller_key,q->token_private_recipient,q->wallet_storage_path,q->program_zone_id);
+                    if(!g||g->account_kind!=AccountKind::Private||!connectionCapabilitiesAllowed(g->capabilities)||!g->allows(Capability::AccountIdentityRead)||!g->allows(Capability::PrivateAccountAccess)||!g->allows(Capability::TransactionPropose))return false;
+                }
+            }
+            if(!store.beginAssociatedPrivateExecution(id,review,digest))return false;
+            const auto dir=std::filesystem::path(q->wallet_storage_path).parent_path();
+            return token_review::recordAttempt(dir,review,digest,fresh,evidence,true,deployment,mutable_ack);
+        });
+    }
+
+    bool beginAssociatedExecution(uint64_t id,const token_review::AssociatedIntent& review,
+        const std::string& command,const token_review::AssociatedIntent& fresh,const generic_approval::FreshQuote& evidence,
+        bool deployment,bool mutable_ack,const PermissionStore* permissions=nullptr){
+        if(!command.starts_with(token_review::kAtaAckPrefix))return false;
+        const auto digest=command.substr(std::char_traits<char>::length(token_review::kAtaAckPrefix));
+        if(!isProgramCallId(digest))return false;
+        return persistMutation([&](TransactionRequestStore& store){
+            if(unsafe_||unmatched_quarantine_||!quarantined_.empty())return false;
+            const auto q=store.find(id);if(!q||!associatedTokenRequest(*q))return false;
+            if(q->origin==TransactionOrigin::Provider&&(!permissions||!token_review::authorizedAssociatedTokenSource(
+                *permissions,q->caller_key,review.call,q->wallet_storage_path,q->program_zone_id)))return false;
+            if(!store.beginAssociatedExecution(id,review,digest))return false;
+            const auto dir=std::filesystem::path(q->wallet_storage_path).parent_path();
+            return token_review::recordAttempt(dir,review,digest,fresh,evidence,true,deployment,mutable_ack);
+        });
+    }
+
+    bool beginReceiveLinkExecution(uint64_t id,const token_review::ReceiveLinkIntent& review,
+        const std::string& command,const token_review::ReceiveLinkIntent& fresh,
+        const token_review::ReceiveLinkFreshQuote& evidence,bool deployment,bool mutable_ack) {
+        const auto raw=token_review::receiveLinkExecutionDigest(command);if(!raw)return false;
+        const auto& digest=*raw;
+        return persistMutation([&](TransactionRequestStore& store){
+            if(unsafe_||unmatched_quarantine_||!quarantined_.empty())return false;
+            auto q=store.find(id);
+            if(!q||!store.beginReceiveLinkExecution(id,review,digest))return false;
+            const auto dir=std::filesystem::path(q->wallet_storage_path).parent_path();
+            return token_review::recordAttempt(dir,review,digest,fresh,evidence,true,deployment,mutable_ack);
+        });
+    }
+    bool recordAssociatedPrivateReceipt(uint64_t id,const std::string& expected_hash,const nlohmann::json& receipt,const nlohmann::json& evidence){
+        return persistMutation([&](TransactionRequestStore& store){return store.recordAssociatedPrivateReceipt(id,expected_hash,receipt,evidence);});
+    }
+    bool recordAssociatedReceipt(uint64_t id,const std::string& expected_hash,const nlohmann::json& receipt,const nlohmann::json& evidence){
+        return persistMutation([&](TransactionRequestStore& store){return store.recordAssociatedReceipt(id,expected_hash,receipt,evidence);});
+    }
+    bool recordForeignPrivateSenderReceipt(uint64_t id,const std::string& expected_hash,
+        const nlohmann::json& receipt,const nlohmann::json& evidence) {
+        return persistMutation([&](TransactionRequestStore& store){
+            return store.recordForeignPrivateSenderReceipt(id,expected_hash,receipt,evidence);
+        });
+    }
+    bool recordReceiveLinkCapture(uint64_t id,const std::string& expected_hash,
+        const nlohmann::json& receipt,const token_review::ReceiveLinkCapture& capture) {
+        return persistMutation([&](TransactionRequestStore& store){
+            return store.recordReceiveLinkCapture(id,expected_hash,receipt,capture);
+        });
+    }
+
+    bool beginProgramExecution(std::uint64_t id,const generic_approval::Review& review,
+                               const std::string& digest,
+                               const std::optional<token_review::Intent>& token = std::nullopt)
+    {
+        return persistMutation([&](TransactionRequestStore& store) {
+            // Unknown or quarantined records are fail-closed. No other app
+            // may bypass the same signer/program barrier.
+            if(unsafe_||unmatched_quarantine_||!quarantined_.empty()) return false;
+            return store.beginProgramExecution(id,review,digest,token);
+        });
+    }
+
     // The request (other than `id` itself) whose transfer is equivalent to
     // request `id` and whose outcome is unresolved or submitted, if any.
     std::optional<std::uint64_t> equivalentUnresolvedTransfer(std::uint64_t id,
@@ -661,6 +878,19 @@ public:
             record["accountId"] = request->account_id;
             record["destinationAccountId"] = request->destination_account_id;
             record["amountLe16Hex"] = request->amount_le16_hex;
+            if(request->kind==TransactionRequestKind::PublicProgramCallReview) {
+                record["programId"]=request->program_id;
+                record["programApprovalDigest"]=request->program_approval_digest;
+                if(ownedPrivateTokenRequest(*request)) {
+                    record["tokenRoute"]=request->token_route;
+                    record["tokenPrivateRecipient"]=request->token_private_recipient;
+                    record["tokenDefinition"]=request->token_definition;
+                    record["programZoneId"]=request->program_zone_id;
+                    record["programInstructionHex"]=request->program_instruction_hex;
+                    record["callerKey"]=request->caller_key;
+                    record["privateTokenPreview"]=request->private_token_preview;
+                }
+            }
         }
         record["evidence"] = evidence;
 
@@ -753,16 +983,40 @@ public:
             });
     }
 
+    // Only after reopening this wallet. A matching hash is a lookup hint.
+    bool recoverTokenHash(const TransactionRequest& request, const std::string& scope)
+    {
+        if (scope.empty() || request.wallet_storage_path != scope ||
+            request.result != kRecoveredAfterRestart || (!request.token_approval&&!request.private_token_approval&&!request.foreign_token_approval&&!request.token_link_approval&&!request.associated_token_approval&&!request.associated_private_approval) ||
+            request.status != TransactionRequestStatus::Indeterminate) return false;
+        const auto dir=std::filesystem::path(scope).parent_path();
+        const auto hash=request.associated_private_approval?token_review::recoveredHash(dir,*request.associated_private_approval):request.associated_token_approval?
+            token_review::recoveredHash(dir,*request.associated_token_approval):request.token_link_approval?
+            token_review::recoveredHash(dir,*request.token_link_approval):request.foreign_token_approval?
+            token_review::recoveredHash(dir,*request.foreign_token_approval):request.private_token_approval?
+            token_review::recoveredHash(dir,*request.private_token_approval):
+            token_review::recoveredHash(dir,*request.token_approval);
+        if (!hash) return false;
+        return persistMutation([&](TransactionRequestStore& store) {
+            const auto now=store.find(request.id);
+            return now && now->wallet_storage_path==scope &&
+                now->program_approval_digest==request.program_approval_digest &&
+                store.attachRecoveredEvidence(request.id,nlohmann::json{{"tx_hash",*hash}}.dump());
+        });
+    }
+
     bool markIndeterminate(
         std::uint64_t id,
-        const std::string& result)
+        const std::string& result,
+        bool initial_fee_check_unverified = false)
     {
         return persistMutation(
-            [&result, id](
+            [&result, id, initial_fee_check_unverified](
                 TransactionRequestStore& store) {
                 return store.markIndeterminate(
                     id,
-                    result);
+                    result,
+                    initial_fee_check_unverified);
             });
     }
 
@@ -799,6 +1053,12 @@ public:
             [id](TransactionRequestStore& store) {
                 return store.markIncluded(id);
             });
+    }
+
+    bool recordSequencerReceipt(std::uint64_t id,const std::string& hash,const nlohmann::json& receipt)
+    {
+        if(isQuarantined(id))return false;
+        return persistMutation([&](TransactionRequestStore& store){return store.recordSequencerReceipt(id,hash,receipt);});
     }
 
     bool cancelWalletPending(std::uint64_t id)
@@ -1020,11 +1280,30 @@ private:
                 return record.contains(key) && record[key].is_string()
                     ? record[key].get<std::string>() : std::string();
             };
+            const bool private_route=request&&ownedPrivateTokenRequest(*request);
+            const bool private_marker=private_route&&
+                record.contains("privateTokenPreview")&&record["privateTokenPreview"].is_boolean()&&
+                record.contains("programApprovalDigest")&&record["programApprovalDigest"].is_string()&&
+                record["privateTokenPreview"]==request->private_token_preview&&
+                field("tokenRoute")==request->token_route&&
+                field("tokenPrivateRecipient")==request->token_private_recipient&&
+                field("tokenDefinition")==request->token_definition&&
+                field("programZoneId")==request->program_zone_id&&
+                field("programInstructionHex")==request->program_instruction_hex&&
+                field("callerKey")==request->caller_key&&
+                field("programId")==request->program_id&&
+                field("programApprovalDigest")==request->program_approval_digest&&
+                (request->private_token_preview||!request->program_approval_digest.empty());
             const bool matches = request.has_value() &&
                 field("walletStoragePath") == request->wallet_storage_path &&
                 field("accountId") == request->account_id &&
                 field("destinationAccountId") == request->destination_account_id &&
-                field("amountLe16Hex") == request->amount_le16_hex;
+                field("amountLe16Hex") == request->amount_le16_hex &&
+                (private_route?private_marker:
+                 (request->kind!=TransactionRequestKind::PublicProgramCallReview ||
+                  (!record.contains("tokenRoute")&&!request->program_approval_digest.empty()&&
+                   field("programId")==request->program_id&&
+                   field("programApprovalDigest")==request->program_approval_digest)));
 
             if (!matches) {
                 ++unmatched_quarantine_;

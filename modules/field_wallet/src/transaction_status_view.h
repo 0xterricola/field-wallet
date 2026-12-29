@@ -44,7 +44,7 @@ inline nlohmann::json walletRequestSummary(const TransactionRequest& request)
             included_hash = doc["tx_hash"].get<std::string>();
     }
 
-    return {
+    nlohmann::json summary = {
         {"requestId", request.id},
         {"accountId", request.account_id},
         {"destinationAccountId", request.destination_account_id},
@@ -52,9 +52,44 @@ inline nlohmann::json walletRequestSummary(const TransactionRequest& request)
         {"outcome", walletOutcomeLabel(request.status)},
         {"txHash", hash.has_value() ? *hash : included_hash},
         {"pollable", hash.has_value()},
+        {"initialFeeCheckUnverified", request.status == TransactionRequestStatus::Indeterminate &&
+            !hash.has_value() && (request.initial_fee_check_unverified||request.private_token_preview)},
+        {"feePayer", request.fee_review ? request.fee_review->fee.payer :
+            request.user_maximum_review ? request.user_maximum_review->payer : std::string()},
         {"feeReviewed", request.fee_review.has_value() ||
                             request.user_maximum_review.has_value()},
     };
+    if(request.kind==TransactionRequestKind::PublicProgramCallReview) {
+        summary["moduleName"]=request.module_name;
+        summary["programId"]=request.program_id;
+        if (const auto a=associatedTokenCall(request)){
+            const auto plan=token_review::associatedPlan(*a);
+            summary["tokenRoute"]=request.token_route;summary["tokenDefinition"]=a->definition;
+            summary["tokenActor"]=plan->destination_holding;summary["tokenAction"]=a->operation=="initialize"?"token_initialize":"token_transfer";
+            summary["tokenAmountLe16"]=a->amount_le16;summary["sourceKind"]=a->source_kind;summary["destinationKind"]=a->destination_kind;
+            summary["sourceHolding"]=plan->source_holding;summary["destinationHolding"]=plan->destination_holding;
+            summary["destinationOwner"]=a->destination_kind=="holding"?"":a->destination_owner;summary["destinationInput"]=a->destination_owner;
+        } else if(associatedPrivateTokenRequest(request)){
+            auto presentation=token_review::associatedPrivatePresentation(request.token_route,request.account_id,request.token_private_recipient,
+                request.token_definition,request.program_instruction_hex.substr(194));
+            summary.update(presentation);summary["tokenActor"]=request.token_private_recipient;summary["tokenAction"]="token_transfer";
+        } else if (typedPrivateDeliveryRequest(request)) {
+            summary["tokenRoute"]=request.token_route;
+            summary["tokenDefinition"]=request.token_definition;
+            summary["tokenActor"]=request.token_private_recipient;
+            summary["tokenAction"]=(token_review::privateInitializeRoute(request.token_route)||receiveLinkTokenRequest(request))?"token_initialize":"token_transfer";
+            summary["tokenAmountLe16"]=request.program_instruction_hex.substr(66);
+        } else if (request.token_approval) {
+            const auto& token=*request.token_approval;
+            summary["tokenDefinition"]=token.definition;
+            summary["tokenActor"]=token.counterparty;
+            summary["tokenAction"]=token.kind;
+            summary["tokenAmountLe16"]=token.amount_le16;
+        }
+        summary["feeReviewed"]=request.program_approval.has_value();
+        summary["feePayer"]=request.account_id;
+    }
+    return summary;
 }
 
 } // namespace field

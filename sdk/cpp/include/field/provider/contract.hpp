@@ -99,10 +99,36 @@ struct NativeBalance {
 // the program, and the exact instruction bytes it encoded (lowercase hex).
 // Field binds the request to the app, wallet, account and verified zone,
 // keeps it durably, and shows the user those exact bytes; it never rewrites
-// them. Field decodes only programs it ships a reference evidence adapter for
-// and otherwise shows the raw bytes. Review only in this release: official
+// them. Field decodes them only with the program's registered IDL: an app may
+// attach those IDL bytes (attachProgramIdl), and Field keeps them only when
+// they hash to the IDL reference of the program's fresh LEZ Program Registry
+// entry. Otherwise it shows the raw bytes. Review only in this release: official
 // LEZ Core 0.8.1 cannot carry the signer's authorization for a program call,
 // so Field does not execute it.
+struct PublicToken {
+    std::string accountId, zoneId, programId, definitionId;
+};
+struct PrivateToken {
+    std::string accountId, zoneId, programId, definitionId;
+};
+struct PublicTokenBalance {
+    PublicToken asset;
+    std::string rawUnits;
+};
+// Public assets may coexist at the owner and a public associated holding.
+// Neither balance replaces the other. Recipient input semantics are explicit.
+enum class PublicTokenHoldingKind { Direct, Associated };
+enum class PublicTokenRecipientKind { DirectOwner, AssociatedOwner, RawHolding };
+struct PublicTokenHolding {
+    PublicTokenHoldingKind kind;
+    std::string holdingAccountId, status;
+    std::optional<std::string> rawUnits;
+};
+struct PublicTokenHoldings {
+    PublicToken asset;
+    std::vector<PublicTokenHolding> holdings;
+    bool associatedProgramVerified=false;
+};
 struct ProgramIntent {
     std::string selectedAccount;
     std::string zoneId;
@@ -112,6 +138,9 @@ struct ProgramIntent {
 
 // Field's bound for one reviewed instruction, in bytes.
 inline constexpr std::size_t kProgramInstructionMaxBytes = 2048;
+
+// The registry's bound for one IDL document, in bytes (lezreg MAX_IDL).
+inline constexpr std::size_t kProgramIdlMaxBytes = 120 * 1024;
 
 struct CapabilityRequest {
     Capability capability;
@@ -153,8 +182,21 @@ struct PublicProgramProposal {
     std::string requestId;
 };
 
+// Field accepted the IDL bytes for this request: they are the program's
+// registered IDL (sha256 and size of the fresh registry entry's reference).
+// A description of the data only; it never approves or executes anything.
+struct ProgramIdlAttachment {
+    std::string requestId;
+    std::string idlSha256;
+    std::uint32_t idlSize = 0;
+};
+
 struct TransferProposal {
     std::string requestId;
+};
+
+struct ProgramCallReadback {
+    std::string accountId,programId,zoneId,instructionHex,stateHex;
 };
 
 struct TransactionOutcome {
@@ -162,6 +204,7 @@ struct TransactionOutcome {
     TransactionStatus status;
     // Known once Field submitted the adopted Send (64 lowercase hex).
     std::optional<std::string> txHash = std::nullopt;
+    std::optional<ProgramCallReadback> programReadback = std::nullopt;
 };
 
 struct WireNativeTransfer {
@@ -319,6 +362,14 @@ inline bool validProgramIntent(const ProgramIntent& intent)
         if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')))
             return false;
     return true;
+}
+
+inline bool validPublicToken(const PublicToken& asset)
+{
+    return canonicalProgramId(asset.accountId) && canonicalProgramId(asset.zoneId) &&
+        canonicalProgramId(asset.programId) && canonicalProgramId(asset.definitionId) &&
+        asset.accountId != asset.programId && asset.accountId != asset.definitionId &&
+        asset.programId != asset.definitionId;
 }
 
 inline bool foreignPrivateRoute(TransferRoute route)

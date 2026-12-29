@@ -30,9 +30,9 @@
   ·
   <a href="docs/GETTING_STARTED.md">Getting started</a>
   ·
-  <a href="docs/TESTER_GUIDE.md">Tester guide</a>
+  <a href="TESTER_GUIDE.md">Tester guide</a>
   ·
-  <a href="docs/RELEASE_NOTES_TESTNET_PREVIEW.md">Release notes</a>
+  <a href="RELEASE_NOTES_TESTNET_PREVIEW.md">Release notes</a>
   ·
   <a href="docs/RELEASE_CAPABILITIES.md">Capabilities</a>
 </p>
@@ -143,7 +143,7 @@ inspector.
 The launcher keeps wallets in its own data folder,
 `~/Library/Application Support/FieldWallet-testnet-v04` on macOS, and refuses
 to use your Logos folders. What to try, warnings you may see and how to report
-problems: [docs/TESTER_GUIDE.md](../TESTER_GUIDE.md).
+problems: [docs/TESTER_GUIDE.md](TESTER_GUIDE.md).
 
 ## Security and privacy
 
@@ -363,10 +363,10 @@ A proposed order, not a committed schedule:
 
 Testers and developers are very welcome.
 
-- **Try Preview 4** with the [tester guide](../TESTER_GUIDE.md) and report
+- **Try Preview 4** with the [tester guide](TESTER_GUIDE.md) and report
   what you see.
 - **Validate on your machine** with the
-  [second-machine procedure](../SECOND_MACHINE_VALIDATION.md): about
+  [second-machine procedure](SECOND_MACHINE_VALIDATION.md): about
   15 minutes plus the first build. Reports from other Macs and from Linux are
   especially useful.
 - **Report issues** on [GitHub Issues](https://github.com/0xterricola/field-wallet/issues).
@@ -386,7 +386,6 @@ at your option (SPDX: `MIT OR Apache-2.0`). Copyright 2026 0xterricola.
 Some files are not covered by that grant, including:
 
 - the patches applied to upstream LEZ code;
-- the compiled Testimonial program bytes;
 - the images.
 
 They are listed, with their known notices and the questions still open, in

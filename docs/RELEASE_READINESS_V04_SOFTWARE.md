@@ -13,7 +13,7 @@ software-wallet preview at `ce83c3e7caf66b39a285eab5fc794e2afbd3f73d` (code
 `3b678c3`); see `docs/DAYBREAK_REVIEW_REMEDIATION.md`. Development is frozen
 for this preview. Remaining release steps (zone-pin recheck, second-machine
 validation, merge and tag, each only when authorized):
-`docs/RELEASE_CHECKLIST_PREVIEW_3.md`. Transaction submission stays disabled.
+`docs/history/RELEASE_CHECKLIST_PREVIEW_3.md`. Transaction submission stays disabled.
 Items marked *deferred* belong to the separate submission milestone and do
 not block this preview.
 
@@ -60,7 +60,7 @@ not block this preview.
   overwritten; validated live.
 - [x] Zone-pin recheck before release: the sequencer's channel, genesis
   (recomputed from block 1's bytes) and zone still equal the pin (2026-12-04,
-  height 4,264; `docs/RELEASE_CHECKLIST_PREVIEW_3.md`, section 2).
+  height 4,264; `docs/history/RELEASE_CHECKLIST_PREVIEW_3.md`, section 2).
 - [ ] *Deferred to the submission milestone:* repeat the independent
   verification from an operator-run Bedrock node before enabling submission.
 
@@ -117,7 +117,7 @@ not block this preview.
 
 - [x] Native regression on macOS arm64: core, UI backend, QML, `ui-dev`.
 - [x] Release build target `.#release` with tester instructions
-  (`docs/TESTER_GUIDE.md`).
+  (`docs/history/TESTER_GUIDE.md`).
 - [x] Clean-checkout build and startup from the pushed branch
   (`scripts/validate-clean-checkout.sh`, `2ae6d43`): local and GitHub clones
   produced the identical release store path.
@@ -133,7 +133,7 @@ not block this preview.
 - [x] Independent security review: GO at `ce83c3e`
   (`docs/DAYBREAK_REVIEW_REMEDIATION.md`).
 - [ ] *Deferred to external testers:* same validation on a second machine
-  (`docs/SECOND_MACHINE_VALIDATION.md`); the release notes disclose
+  (`docs/history/SECOND_MACHINE_VALIDATION.md`); the release notes disclose
   single-machine Apple Silicon validation.
 - [ ] PR #2: reviewed (GO); the open items of sections C and D are explicitly
   deferred with submission disabled. Merge only when explicitly authorized.

@@ -294,3 +294,102 @@ LOGOS_TEST(token_registry_supports_multiple_deployments)
     LOGOS_ASSERT_FALSE(
         field::parseTokenProgramRegistry(doc.dump()).has_value());
 }
+
+#include "token_deployment.h"
+
+LOGOS_TEST(token_deployment_rejects_wrong_zone_header_and_context_before_reads)
+{
+    const auto& pin = field::kTokenDeployment;
+    int reads = 0;
+    auto read = [&](const std::string&) -> std::optional<std::string> {
+        ++reads;
+        return std::nullopt;
+    };
+    auto current = [] { return true; };
+    auto raw = accountWithActor(std::string(pin.loader),
+        "00" + std::string(pin.image) + std::string(pin.segment_accounts.front()) + "00");
+    LOGOS_ASSERT_FALSE(field::verifyTokenDeployment(kZone, pin.program, raw, read, current));
+    LOGOS_ASSERT_FALSE(field::verifyTokenDeployment(pin.zone, kProgram, raw, read, current));
+    LOGOS_ASSERT_FALSE(field::verifyTokenDeployment(pin.zone, pin.program, raw, read, [] { return false; }));
+    LOGOS_ASSERT_FALSE(field::verifyTokenDeployment(pin.zone, pin.program,
+        accountWithActor(std::string(pin.loader), kHeader), read, current));
+    LOGOS_ASSERT_EQ(reads, 0);
+    LOGOS_ASSERT_FALSE(field::verifyTokenDeployment(pin.zone, pin.program, raw, read, current));
+    LOGOS_ASSERT_EQ(reads, 1);
+    LOGOS_ASSERT_TRUE(field::publishedTokenSymbol(kProgram).empty());
+    LOGOS_ASSERT_TRUE(field::publishedTokenSymbol(
+        "044b4d1cae0af8fc3ab2adf709be6159f40e01bd2ebb04ffd6befb509fc537a8") == "TKNA");
+    LOGOS_ASSERT_TRUE(field::publishedTokenSymbol(
+        "69f1cc53f040cac4e131e9e5ede5c70e7159fb1c6fb475f4ec6bd6561d85db9c") == "TKNB");
+}
+
+#include "token_deployment.h"
+
+LOGOS_TEST(token_published_header_accepts_only_exact_image_chain_and_freeze)
+{
+    const auto prefix = "00" + std::string(field::kTokenDeployment.image) +
+        std::string(field::kTokenSegments.front());
+    const auto mutable_header = field::tokenDeploymentHeaderImmutable(prefix + "00");
+    const auto immutable_header = field::tokenDeploymentHeaderImmutable(prefix + "01");
+    LOGOS_ASSERT_TRUE(mutable_header.has_value() && !*mutable_header);
+    LOGOS_ASSERT_TRUE(immutable_header.has_value() && *immutable_header);
+    LOGOS_ASSERT_FALSE(field::tokenDeploymentHeaderImmutable(prefix + "02").has_value());
+    auto wrong = prefix + "01";
+    wrong[2] = wrong[2] == 'a' ? 'b' : 'a';
+    LOGOS_ASSERT_FALSE(field::tokenDeploymentHeaderImmutable(wrong).has_value());
+    wrong = prefix + "01";
+    wrong[66] = wrong[66] == 'a' ? 'b' : 'a';
+    LOGOS_ASSERT_FALSE(field::tokenDeploymentHeaderImmutable(wrong).has_value());
+}
+
+
+LOGOS_TEST(token_receive_link_setup_requires_entire_default_private_state)
+{
+    const auto state=[](const std::string& nonce, nlohmann::json actors) {
+        return nlohmann::json{{"nonce",nonce},{"actor_states",actors}}.dump();
+    };
+    const auto empty=nlohmann::json::array();
+    LOGOS_ASSERT_EQ(std::string(field::privateTokenReceiveLinkSetupState(state("0",empty))),std::string("eligible"));
+    // A spent account with zero residual balance, even without actors.
+    LOGOS_ASSERT_EQ(std::string(field::privateTokenReceiveLinkSetupState(state("1",empty))),std::string("requires_fresh_account"));
+    // The absence of the requested token actor does not prove a pristine
+    // account; even an empty unrelated actor must refuse.
+    for(const auto& data:{std::string{},std::string(32,'0'),std::string("01")}) {
+        const auto actors=nlohmann::json::array({{{"program",std::string(64,'0')},{"data",data}}});
+        LOGOS_ASSERT_EQ(std::string(field::privateTokenReceiveLinkSetupState(state("0",actors))),std::string("requires_fresh_account"));
+        LOGOS_ASSERT_EQ(field::inspectTokenHolding(state("0",actors),std::string(64,'a'),kProgram).status,std::string("not_initialized"));
+    }
+    for(const auto& raw:{std::string{},std::string("{}"),state("00",empty),state("0",nlohmann::json::object())})
+        LOGOS_ASSERT_EQ(std::string(field::privateTokenReceiveLinkSetupState(raw)),std::string("unable_to_verify"));
+}
+
+
+#include "token_receive_recovery_store.h"
+LOGOS_TEST(recovered_link_cache_is_scope_bound_owner_only_and_never_overwrites)
+{
+    const auto holder=std::string(64,'a'),definition=std::string(64,'b'),scope=std::string(64,'c');
+    const std::string zone(field::kTokenDeployment.zone),link="field-token-receive:v1:"+std::string(1995,'A');
+    auto dirs=(std::filesystem::temp_directory_path()/"field-link-cache-XXXXXX").string();
+    char* directory=::mkdtemp(dirs.data());LOGOS_ASSERT_TRUE(directory!=nullptr);
+    const auto dir=std::filesystem::canonical(directory);
+    struct Clean{std::filesystem::path p;~Clean(){std::error_code ec;std::filesystem::remove_all(p,ec);}}clean{dir};
+    using namespace field::token_review;
+    auto absent=readRecoveredReceiveLink(dir,scope,zone,holder,definition);
+    LOGOS_ASSERT_TRUE(absent.safe&&!absent.link);
+    LOGOS_ASSERT_TRUE(persistRecoveredReceiveLink(dir,scope,zone,holder,definition,link));
+    const auto saved=readRecoveredReceiveLink(dir,scope,zone,holder,definition);
+    LOGOS_ASSERT_TRUE(saved.safe&&saved.link&&*saved.link==link);
+    LOGOS_ASSERT_TRUE(persistRecoveredReceiveLink(dir,scope,zone,holder,definition,link));
+    std::string different=link;different[24]='B';
+    LOGOS_ASSERT_FALSE(persistRecoveredReceiveLink(dir,scope,zone,holder,definition,different));
+    LOGOS_ASSERT_TRUE(!readRecoveredReceiveLink(dir,std::string(64,'d'),zone,holder,definition).link);
+    LOGOS_ASSERT_TRUE(!readRecoveredReceiveLink(dir,scope,zone,std::string(64,'d'),definition).link);
+    auto name=recoveredReceiveLinkFilename(scope,zone,holder,definition);LOGOS_ASSERT_TRUE(name.has_value());
+    const auto file=dir/(*name);LOGOS_ASSERT_EQ(::chmod(file.c_str(),0644),0);
+    LOGOS_ASSERT_FALSE(readRecoveredReceiveLink(dir,scope,zone,holder,definition).safe);
+    LOGOS_ASSERT_EQ(::chmod(file.c_str(),0600),0);
+    LOGOS_ASSERT_TRUE(std::filesystem::remove(file));
+    std::filesystem::create_symlink("/dev/null",file);
+    LOGOS_ASSERT_FALSE(readRecoveredReceiveLink(dir,scope,zone,holder,definition).safe);
+    LOGOS_ASSERT_FALSE(persistRecoveredReceiveLink(dir,scope,zone,holder,definition,link));
+}

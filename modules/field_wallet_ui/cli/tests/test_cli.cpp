@@ -76,8 +76,11 @@ class CliTests : public QObject {
         auto& state = account_test::state;
         state.unsignedReviewReply = account_test::encode({{"ok", true}, {"requestId", 42},
             {"feeReview", QJsonObject{{"kind", "public"}, {"maxCharge", maximum}, {"tip", "0"},
-                {"payer", "Payer1111"}, {"limitChosenBy", "user"},
-                {"estimateUnavailable", "official_core_quote_signs_transaction"}, {"height", "12"}}}});
+                {"payer", "Payer1111"}, {"limitChosenBy", "network_exact"},
+                {"estimatedGas",QJsonObject{{"execution","0"},{"storage","554"}}},
+                {"estimateUnavailable", false}, {"height", "12"}, {"feeAtHead", "900"},
+                {"reserveAtHead", "900"}, {"nextReserveCeiling", "1013"},
+                {"quoteNonce", "1"}, {"quoteZone", QString(64, 'f')}}}});
     }
 
 private slots:
@@ -363,6 +366,9 @@ private slots:
         QCOMPARE(review.json.value("error").toString(), QString("approval_required"));
         QCOMPARE(review.json.value("requestId").toString(), QString("42"));
         QCOMPARE(review.json.value("feeReview").toObject().value("maxCharge").toString(), QString("20001"));
+        const auto gas=review.json.value("feeReview").toObject().value("estimatedGas").toObject();
+        QCOMPARE(gas.value("execution").toString(),QString("0"));
+        QCOMPARE(gas.value("storage").toString(),QString("554"));
         QCOMPARE(account_test::state.unsignedReviews, 1);
         QCOMPARE(account_test::state.reviews, 1);
         QCOMPARE(account_test::state.walletExecutes, 0);
@@ -402,6 +408,36 @@ private slots:
         QCOMPARE(account_test::state.walletExecutes, 0);
     }
 
+    void approvalRefusesNoncanonicalSavedFeeHeightAndBufferAsExactMaximum() {
+        QTemporaryDir session;
+        CliSession cli(replica.get(), 5000, session.path());
+        auto result = run(cli, "send --from " + publicId + " --to " + QString(64, 'd') +
+                              " --amount 256 --max-fee buffer:25");
+        QCOMPARE(result.code, static_cast<int>(field_cli::kUsage));
+        QCOMPARE(account_test::state.sendPrepares, 0);
+        prepareUnsignedReply("20001");
+        result = run(cli, "send --from " + publicId + " --to " + QString(64, 'd') +
+                          " --amount 256 --max-fee 20001");
+        QCOMPARE(result.json.value("error").toString(), QString("approval_required"));
+        const auto receipts = QDir(session.path()).entryList({"*.review"}, QDir::Files);
+        QCOMPARE(receipts.size(), 1);
+        const QString path = QDir(session.path()).filePath(receipts.first());
+        QFile receipt(path);
+        QVERIFY(receipt.open(QIODevice::ReadOnly));
+        auto record = QJsonDocument::fromJson(receipt.readAll()).object();
+        receipt.close();
+        for (const auto& bad : {QString("01"), QString("18446744073709551616"), QString("NaN")}) {
+            record["quoteHeight"] = bad;
+            QVERIFY(receipt.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            QVERIFY(receipt.write(QJsonDocument(record).toJson(QJsonDocument::Compact)) > 0);
+            receipt.close();
+            result = run(cli, "approve 42 --accept-max-charge 20001");
+            QCOMPARE(result.json.value("error").toString(), QString("review_receipt_missing_or_invalid"));
+            QCOMPARE(account_test::state.unsignedReviews, 1);
+            QCOMPARE(account_test::state.walletExecutes, 0);
+        }
+    }
+
     void lostExecutionReplyIsUnknownAndRefusesRestartRetry() {
         QTemporaryDir session;
         prepareUnsignedReply("20001");
@@ -438,11 +474,11 @@ private slots:
         QCOMPARE(account_test::state.walletExecutes, 0);
     }
 
-    void dryRunReply(const QString& kind, const QString& charge) {
+    void dryRunReply(const QString& kind, const QString& charge, const QString& percent = "10") {
         account_test::state.reviewReply = account_test::encode({{"ok", true}, {"requestId", 42},
             {"feeReview", QJsonObject{{"kind", kind}, {"maxCharge", charge}, {"tip", "0"},
                 {"payer", "Payer1111"}, {"feeAtHead", "900"}, {"height", "1667"},
-                {"chargeIsMaximum", kind == "public"}}}});
+                {"chargeIsMaximum", kind == "public"}, {"bufferPercent", percent}, {"reserveAtHead", "960"}, {"gasLimit", "409764"}}}});
     }
 
     static QString vpkHex() {
@@ -461,10 +497,10 @@ private slots:
         st.inventories[st.storage].append(account_test::account(privateId, "private"));
         st.executionStatusOverride = QJsonObject{{"submissionEnabled", true},
             {"feePolicyApproved", true}, {"blocker", ""}, {"shieldingSubmissionEnabled", true}};
-        dryRunReply("public", "1200");
+        dryRunReply("public", "1200", "25");
         restartBackend();
         CliSession cli(replica.get(), 5000, session.path());
-        const auto review = run(cli, "send --from " + publicId + " --to " + privateId + " --amount 256");
+        const auto review = run(cli, "send --from " + publicId + " --to " + privateId + " --amount 256 --fee-buffer 25");
         QCOMPARE(review.json.value("error").toString(), QString("approval_required"));
         QCOMPARE(review.json.value("kind").toString(), QString("public_to_owned_private_native_transfer"));
         QCOMPARE(review.json.value("approveWith").toString(), QString("--accept-max-charge"));
@@ -539,7 +575,97 @@ private slots:
         QCOMPARE(st.walletExecutes, 1);
     }
 
-    void incompleteReceiveKeysAndMissingMaxFeeAreRefusedBeforeTheCore() {
+    // Entry can be idle while the async verified-zone preview is pending.
+    // A partial scan then yields to another batch; only complete evidence is
+    // eligible for this command's private balance.
+    void privateBalanceWaitsForVerifiedZoneAndCompletedScan() {
+        auto& st = account_test::state;
+        const QString privateId(64, 'b');
+        st.inventories[st.storage].append(account_test::account(privateId, "private"));
+        st.deferZonePreview = true;
+        st.deferAutoSync = true;
+        st.autoSyncReply = account_test::encode({{"ok",true},{"syncComplete",false},{"code","sync_partial"},
+            {"scanProgress",QJsonObject{{"startBlock",41},{"scannedBlock",42},{"targetBlock",43}}}});
+        restartBackend();
+        bool zoneReleased=false, partialReleased=false, completeReleased=false;
+        QTimer delivery;
+        delivery.setInterval(120);
+        connect(&delivery,&QTimer::timeout,this,[&]{
+            if(!zoneReleased && !st.pendingZonePreviews.empty()){
+                zoneReleased=true; st.deferZonePreview=false;
+                auto callbacks=std::move(st.pendingZonePreviews); st.pendingZonePreviews.clear();
+                for(auto& cb:callbacks) cb();
+            }else if(st.pendingAutoSync){
+                if(!partialReleased){
+                    partialReleased=true;
+                    st.autoSyncReply=account_test::encode({{"ok",true},{"syncComplete",true},
+                        {"privateSync",QJsonObject{{"state","synced"},{"lastSyncedMs",1700000000001.0},{"lastSyncedBlock",43}}},
+                        {"scanProgress",QJsonObject{{"startBlock",42},{"scannedBlock",43},{"targetBlock",43}}}});
+                }else{
+                    completeReleased=true; st.deferAutoSync=false;
+                }
+                auto cb=std::move(st.pendingAutoSync); st.pendingAutoSync={}; cb();
+            }
+        });
+        delivery.start();
+        CliSession cli(replica.get(),3000);
+        const auto result=run(cli,"balance "+privateId);
+        delivery.stop();
+        QVERIFY(zoneReleased && partialReleased && completeReleased);
+        QCOMPARE(result.code,int(field_cli::kOk));
+        QCOMPARE(result.json.value("privateStateSynced").toBool(),true);
+        QCOMPARE(result.json.value("accountId").toString(),privateId);
+        QCOMPARE(result.json.value("balanceBaseUnits").toString(),QString("22"));
+        QCOMPARE(st.walletExecutes,0);
+    }
+
+    void privateBalanceAndSendRefuseUnverifiedZone() {
+        auto& st=account_test::state;
+        const QString privateId(64,'b');
+        st.inventories[st.storage].append(account_test::account(privateId,"private"));
+        st.deferZonePreview=true;
+        restartBackend();
+        CliSession cli(replica.get(),300);
+        const auto result=run(cli,"balance "+privateId);
+        QVERIFY(result.code!=field_cli::kOk);
+        QVERIFY(!result.json.value("privateStateSynced").toBool());
+        QCOMPARE(st.autoSyncs,0);
+        const auto prepared=run(cli,"send --from "+privateId+" --to "+publicId+" --amount 1");
+        QVERIFY(prepared.json.value("error").toString()!="approval_required");
+        QCOMPARE(st.walletExecutes,0);
+        QCOMPARE(st.deshieldingPrepares,0);
+    }
+
+    void privateBalanceRejectsScopeSwitchDuringZoneWait() {
+        auto& st=account_test::state;
+        const QString privateId(64,'b');
+        st.inventories[st.storage].append(account_test::account(privateId,"private"));
+        st.deferZonePreview=true;
+        restartBackend();
+        QTimer::singleShot(100,this,[&]{ backend->selectAccount(publicId); });
+        CliSession cli(replica.get(),1200);
+        const auto result=run(cli,"balance "+privateId);
+        QCOMPARE(result.json.value("error").toString(),QString("private_sync_scope_changed"));
+        QVERIFY(!result.json.value("privateStateSynced").toBool());
+        QCOMPARE(st.autoSyncs,0);
+        QCOMPARE(st.walletExecutes,0);
+    }
+
+    void privateBalanceRefusesMalformedScanEvenWhenIdle() {
+        auto& st=account_test::state;
+        const QString privateId(64,'b');
+        st.inventories[st.storage].append(account_test::account(privateId,"private"));
+        st.autoSyncReply=account_test::encode({{"ok",true},{"syncComplete",true}});
+        restartBackend();
+        CliSession cli(replica.get(),1000);
+        const auto result=run(cli,"balance "+privateId);
+        QVERIFY(result.code!=field_cli::kOk);
+        QVERIFY(!result.json.value("privateStateSynced").toBool());
+        QVERIFY(st.autoSyncs>0);
+        QCOMPARE(st.walletExecutes,0);
+    }
+
+    void incompleteReceiveKeysAreRefusedAndPublicDefaultsToUnsignedQuote() {
         QTemporaryDir session;
         auto& st = account_test::state;
         st.executionStatusOverride = QJsonObject{{"submissionEnabled", true},
@@ -557,8 +683,11 @@ private slots:
         QCOMPARE(refused.json.value("error").toString(), QString("recipient_keys_invalid"));
         QCOMPARE(st.foreignPrivatePrepares, 0);
         const auto noMax = run(cli, "send --from " + publicId + " --to " + QString(64, 'd') + " --amount 256");
-        QCOMPARE(noMax.json.value("error").toString(), QString("public_send_requires_max_fee"));
-        QCOMPARE(st.sendPrepares, 0);
+        QCOMPARE(noMax.json.value("error").toString(), QString("approval_required"));
+        QCOMPARE(noMax.json.value("feeReview").toObject().value("maxCharge").toString(), QString("990"));
+        QCOMPARE(st.lastReviewMaximum, QString("buffer:10"));
+        QCOMPARE(st.signingReviews, 0);
+        QCOMPARE(st.sendPrepares, 1);
         QCOMPARE(st.walletExecutes, 0);
     }
 

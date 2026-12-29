@@ -6,11 +6,13 @@
 
 #include "logos_module_context.h"
 
-// Testimonial reference mini-app (sandbox, Testnet v1). Every method returns
-// a compact JSON object with "stage" and, on refusal, "error". The app asks
-// Field for a connection, lists the public accounts Field authorized, and
-// proposes text and username; the user reviews, caps and approves it in
-// Field. The app never signs, never sees a fee and never resends.
+// Testimonial app for the registered Testimonial V2 program on the LEZ testnet.
+// Every method returns a compact JSON object with "stage", "idlStatus" and, on
+// refusal, "error". The app asks Field for a connection, lists the public
+// accounts Field authorized, proposes text and username as the exact V2
+// instruction, and attaches the program's registered IDL so Field can decode
+// it. The user reviews it in Field; incompatible runtimes refuse execution.
+// The app never signs, never sees a fee and never resends.
 class Testimonial : public LogosModuleContext {
 public:
     Testimonial();

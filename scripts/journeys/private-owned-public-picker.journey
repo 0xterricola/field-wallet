@@ -1,0 +1,9 @@
+timeout 15000
+step Private to owned public compose
+scrollto sendButton
+click sendButton
+expectvisible sendDialog
+click sendRecipientKindPublic
+click sendRecipientOwnerMine
+scrollto sendOwnedPicker
+expectvisible sendOwnedAccountOption

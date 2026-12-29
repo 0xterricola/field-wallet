@@ -1,0 +1,9 @@
+present nonce=0: message=416 unsigned_wire=421 auth_data=129 witness_entry=166 signed_wire_bytes=587 charged_bytes=587
+absent_owned_key nonce=0: message=450 unsigned_wire=455 auth_data=129 witness_entry=166 signed_wire_bytes=621 charged_bytes=621
+self nonce=0: message=351 unsigned_wire=356 auth_data=129 witness_entry=166 signed_wire_bytes=522 charged_bytes=522
+present nonce=1: message=416 unsigned_wire=421 auth_data=96 witness_entry=133 signed_wire_bytes=554 charged_bytes=554
+absent_owned_key nonce=1: message=450 unsigned_wire=455 auth_data=96 witness_entry=133 signed_wire_bytes=588 charged_bytes=588
+self nonce=1: message=351 unsigned_wire=356 auth_data=96 witness_entry=133 signed_wire_bytes=489 charged_bytes=489
+present nonce=170141183460469231731687303715884105727: message=416 unsigned_wire=421 auth_data=96 witness_entry=133 signed_wire_bytes=554 charged_bytes=554
+absent_owned_key nonce=170141183460469231731687303715884105727: message=450 unsigned_wire=455 auth_data=96 witness_entry=133 signed_wire_bytes=588 charged_bytes=588
+self nonce=170141183460469231731687303715884105727: message=351 unsigned_wire=356 auth_data=96 witness_entry=133 signed_wire_bytes=489 charged_bytes=489

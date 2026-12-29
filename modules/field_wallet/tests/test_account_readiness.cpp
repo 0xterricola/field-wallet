@@ -141,3 +141,19 @@ LOGOS_TEST(initial_key_entry_point_is_read_only_for_owned_public_accounts)
     for (const char* forbidden : {"transfer_", "send_", "sign", "store(", "write("})
         LOGOS_ASSERT_TRUE(body.find(forbidden) == std::string::npos);
 }
+
+LOGOS_TEST(private_receive_key_export_is_owned_scoped_and_public_only)
+{
+    const std::string body=moduleBody(
+        "std::string FieldWalletModule::wallet_get_private_account_receive_keys(");
+    const std::size_t query=body.find("lez_core.get_private_account_receive_keys(");
+    LOGOS_ASSERT_TRUE(query!=std::string::npos);
+    for (const char* required : {"isTrustedApprovalCaller", "kPrivateInboxAvailable",
+        "account_not_owned", "account_not_private", "providerGrantZone()"})
+        LOGOS_ASSERT_TRUE(body.find(required)<query);
+    LOGOS_ASSERT_TRUE(body.find("privateRecipientKeysFromCoreJson(raw)")>query);
+    LOGOS_ASSERT_TRUE(body.find("activeWalletScope()!=scope || providerGrantZone()!=zone")>query);
+    LOGOS_ASSERT_TRUE(body.find("privateRecipientKeysToShareText(*keys)")>query);
+    for (const char* forbidden : {"wallet_ffi_", "transfer_", "send_", "sign", "store(", "write("})
+        LOGOS_ASSERT_TRUE(body.find(forbidden)==std::string::npos);
+}

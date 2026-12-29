@@ -514,6 +514,11 @@ decodeProgramCallProposal(std::string_view wire)
     if (!response)
         return detail::unknownProposalOutcome();
     if (auto error = detail::refusal(*response)) {
+        // Only an explicit pre-proposal verification refusal with no
+        // request ID is retryable by the caller; never auto-resubmit.
+        if(response->size()==3&&response->contains("code")&&response->at("code")=="recipient_verification_in_progress"&&
+           response->contains("retryable")&&response->at("retryable")==true&&!response->contains("requestId"))
+            return Error{ErrorKind::WalletRefusal,"recipient_verification_in_progress"};
         static const std::set<std::string> programCallRefusals{
             "program_zone_mismatch",
             "program_proposal_pending",
@@ -531,6 +536,33 @@ decodeProgramCallProposal(std::string_view wire)
             return Error{ErrorKind::WalletRefusal, code.get<std::string>()};
     }
     return decodeTransferProposal(wire);
+}
+
+// provider_attach_program_idl: {"ok":true,"requestId":N,"idlSha256":hex,
+// "idlSize":N} for exactly the request asked about, or a refusal. Attaching
+// is idempotent (content-addressed), so a refusal or a lost reply changes
+// nothing that matters: the review then shows the raw bytes.
+inline Result<ProgramIdlAttachment>
+decodeProgramIdlAttachment(std::string_view wire, std::string_view expectedId)
+{
+    const auto response = detail::parseResponse(wire);
+    if (!response)
+        return detail::invalidResponse();
+    if (auto error = detail::refusal(*response))
+        return *error;
+    if (response->size() != 4 || !response->contains("requestId") ||
+        !response->contains("idlSha256") || !response->contains("idlSize"))
+        return detail::invalidResponse();
+    const auto id = detail::requestId((*response)["requestId"]);
+    const auto& sha = (*response)["idlSha256"];
+    const auto& size = (*response)["idlSize"];
+    if (!id || *id != expectedId || !sha.is_string() || sha.get<std::string>().size() != 64 ||
+        sha.get<std::string>().find_first_not_of("0123456789abcdef") != std::string::npos ||
+        !size.is_number_unsigned() || size.get<std::uint64_t>() == 0 ||
+        size.get<std::uint64_t>() > kProgramIdlMaxBytes)
+        return detail::invalidResponse();
+    return ProgramIdlAttachment{*id, sha.get<std::string>(),
+                                static_cast<std::uint32_t>(size.get<std::uint64_t>())};
 }
 
 inline Result<std::optional<std::string>>
@@ -613,8 +645,24 @@ decodeTransactionOutcome(
         tx_hash = hash.get<std::string>();
     }
 
+    std::optional<ProgramCallReadback> readback;
+    if(response->contains("programReadback")){
+        const auto& p=(*response)["programReadback"];
+        if(normalized!=TransactionStatus::Included||!tx_hash||!p.is_object())return detail::invalidResponse();
+        ProgramCallReadback value;
+        auto read=[&](const char* key,std::string& dest,std::size_t max,bool id){
+            if(!p.contains(key)||!p[key].is_string())return false;
+            dest=p[key].get<std::string>();
+            return dest.size()<=max&&dest.size()%2==0&&(!id||dest.size()==64)&&
+                dest.find_first_not_of("0123456789abcdef")==std::string::npos;
+        };
+        if(!read("accountId",value.accountId,64,true)||!read("programId",value.programId,64,true)||
+           !read("zoneId",value.zoneId,64,true)||!read("instructionHex",value.instructionHex,4096,false)||
+           value.instructionHex.empty()||!read("stateHex",value.stateHex,131072,false))return detail::invalidResponse();
+        readback=std::move(value);
+    }
     // Deliberately discard raw upstream result and diagnostics.
-    return TransactionOutcome{*id, normalized, tx_hash};
+    return TransactionOutcome{*id, normalized, tx_hash, readback};
 }
 
 } // namespace field::provider

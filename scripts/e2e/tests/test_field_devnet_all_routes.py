@@ -99,7 +99,9 @@ class FakeField:
             l.requests[rid] = (sender, dest, amount, fee)
             return 2, {"ok": False, "error": "approval_required", "requestId": rid,
                        "feeReview": {"maxCharge": str(fee) if private
-                                     else ("5000" if "--max-fee" in args else "100")}}
+                                     else "100",
+                                     "feeAtHead": "90", "reserveAtHead": "90",
+                                     "estimateUnavailable": False, "limitChosenBy": "network_buffer"}}
         if cmd == "approve":
             rid = args[1]
             if rid in l.attempted and "double_submit" not in l.faults:

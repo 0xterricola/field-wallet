@@ -86,7 +86,11 @@ class TestnetDisposableRoot(unittest.TestCase):
         self.block = block[:block.index("\nfi\n")]
 
     def test_root_is_lez_cores_wallet_directory_and_nothing_wider(self):
-        self.assertIn('checked_find_paths "$PROFILE/module_data/lez_core"', self.block)
+        self.assertIn('checked_find_paths "$PROFILE/module_data/$WALLET_MODULE"', self.block)
+        self.assertIn('WALLET_MODULE=lez_core', self.sandbox)
+        self.assertIn('WALLET_MODULE=field_wallet', self.sandbox)
+        self.assertIn('COMPETITOR_CHECK=adapter-competitors', self.sandbox)
+        self.assertIn('competing LEZ Core wallet module present', self.sandbox)
         self.assertIn('DROOT="$LEZ_INSTANCES/wallet"', self.block)
         self.assertNotIn('$SBX/disposable', self.sandbox)
         self.assertNotIn('DROOT="$SBX"', self.sandbox)

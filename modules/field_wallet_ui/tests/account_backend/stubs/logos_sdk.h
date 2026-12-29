@@ -10,7 +10,7 @@
 #include <vector>
 #include <string>
 
-struct Timeout { explicit Timeout(int) {} };
+struct Timeout { explicit Timeout(int ms): milliseconds(ms) {} int milliseconds; };
 namespace logos {
 template<class T> struct AsyncResult {
     T value;
@@ -31,12 +31,17 @@ struct State {
     QMap<QString, QJsonArray> inventories;
     QString inventoryReply;
     QString statusReply;
+    bool deferStatus = false;
+    int statusCalls = 0;
+    std::function<void()> pendingStatus;
     QString savedWalletsReply;
     // The core's profile-local display metadata file; empty = unavailable.
     QString displayFile;
     QString displayLocationReply;
     int displayLocationCalls = 0;
     QString balanceReply;
+    bool deferBalance=false;
+    std::function<void()> pendingBalance;
     QString creationReply;
     bool creationTransportFailure = false;
     int creates = 0;
@@ -61,7 +66,12 @@ struct State {
     QString transactionsReply;
     bool deferTransactionList = false;
     std::function<void()> pendingTransactionList;
-    QString zonePreviewReply;
+    QString zonePreviewReply=encode({{"ok",true},{"code","zone_already_bound"},{"pendingReopen",false},
+        {"network","lez-testnet"},{"sequencer","https://testnet.lez.logos.co"},{"channelId",QString(64,'4')},
+        {"genesisHash",QString(64,'e')},{"zoneId",QString(64,'a')},{"source","verified from synthetic node"}});
+    bool deferZonePreview=false;
+    int zonePreviewCalls=0;
+    std::vector<std::function<void()>> pendingZonePreviews;
     int backupConfirms = 0;
     QString lastBackupPath;
     QString backupConfirmReply;
@@ -70,6 +80,7 @@ struct State {
     QString lastBoundZone;
     int transactionLists = 0;
     int polls = 0;
+    QString pollReply;
     qulonglong lastPollId = 0;
     std::function<void()> pendingPoll;
     int reviews = 0;
@@ -106,6 +117,13 @@ struct State {
     QStringList lastDisconnect;
     QString connectionApprovalReply;
     QString programSourceReply;
+    int programSourceTimeout=0, programSourceLatency=0;
+    bool deferProgramSource=false;
+    std::function<void()> programSourceCallback;
+    QString programQuoteReply;
+    QString privateTokenExecuteReply;
+    int privateTokenPrepares = 0, privateTokenReviews = 0, privateTokenExecutes = 0;
+    int privateTokenReviewTimeout = 0;
     int foreignPrivatePrepares = 0;
     QString lastForeignKeys;
     bool foreignSenderPrivate = false;
@@ -128,6 +146,9 @@ struct State {
 
 
     QString sendRecoveryReply;
+    bool deferSendRecovery = false;
+    int sendRecoveryReads = 0;
+    std::vector<std::function<void()>> pendingSendRecovery;
     int sendCancellations = 0;
     qulonglong lastSendCancellationId = 0;
 
@@ -149,6 +170,7 @@ struct State {
     QString walletSyncReply;
     int autoSyncs = 0;
     QString autoSyncReply;                       // empty: complete success
+    bool autoSyncTransportFailure = false;
     bool deferAutoSync = false;                  // hold the reply until runPendingAutoSync
     std::function<void()> pendingAutoSync;
     QJsonValue privateSyncStatus{QJsonValue::Undefined};// wallet_status privateSync (Undefined: omitted)
@@ -177,6 +199,23 @@ struct State {
     bool initialKeyTransportFailure = false;
     QStringList initialKeyRequests;
     std::vector<std::function<void()>> pendingInitialKeys;
+    // Public-only private receive-key endpoint. Test replies are deferred
+    // to prove context and capability invalidation prevents stale display.
+    QJsonObject privateInboxStatus;
+    QString inboxReply;
+    QString receiptReviewReply;
+    bool receiptReviewTransportFailure=false;
+    int receiptReviewTimeoutMs=0;
+    QString receiptClaimReply;
+    QString receiptCheckReply;
+    int inboxReads=0, receiptReviews=0, receiptClaims=0, receiptChecks=0, receiptCancels=0;
+    QStringList inboxAccounts;
+    std::function<void()> deferredInbox;
+    std::function<void()> deferredReceiptReview;
+    QMap<QString, QString> privateKeyReplies;
+    QStringList privateKeyRequests;
+    std::vector<std::function<void()>> pendingPrivateKeys;
+
     QMap<QString, QString> readinessReplies;
     QStringList readinessTransportFailures;
     QStringList readinessRequests;
@@ -185,6 +224,16 @@ struct State {
     // Token discovery: replies by definition id, held until delivered.
     std::map<QString, QString> tokenReplies;
     int tokenDiscoveryCalls = 0;
+    int associatedRecipientCalls = 0, associatedPrepareCalls = 0;
+    QString associatedRecipientReply;
+    QString associatedPrivatePrepareReply;
+    QStringList associatedPrepareArgs;
+    std::vector<std::function<void()>> pendingAssociatedRecipient;
+    int foreignTokenPrepares=0,tokenLinkPrepares=0,tokenLinkReads=0;
+    QStringList lastForeignToken;
+    QString foreignTokenPrepareReply;
+    QString linkReply,linkPrepareReply;
+    std::function<void()> pendingTokenLink;
     std::vector<std::function<void()>> pendingTokenDiscovery;
 };
 inline State state;
@@ -325,6 +374,38 @@ struct TestFieldWallet {
     }
 
     template<class Callback>
+    void wallet_list_private_inboxAsyncResult(const QString& account, Callback cb, Timeout)
+    {
+        auto& s=account_test::state; ++s.inboxReads; s.inboxAccounts << account;
+        const auto reply=s.inboxReply;
+        s.deferredInbox=[cb,reply]{ cb(logos::AsyncResult<QString>{reply,{}}); };
+    }
+    template<class Callback>
+    void wallet_review_private_receiptAsyncResult(const QString&, const QString&, const QString&, const QString&, Callback cb, Timeout timeout)
+    {
+        auto& s=account_test::state; ++s.receiptReviews;s.receiptReviewTimeoutMs=timeout.milliseconds;
+        const auto reply=s.receiptReviewReply;
+        s.deferredReceiptReview=[cb,reply,fail=s.receiptReviewTransportFailure]{
+            cb(fail?logos::AsyncResult<QString>{{},{"timeout"}}:logos::AsyncResult<QString>{reply,{}});
+        };
+    }
+    template<class Callback>
+    void wallet_cancel_private_receipt_reviewAsyncResult(const QString&, const QString&, const QString&, Callback cb, Timeout)
+    { ++account_test::state.receiptCancels; cb(logos::AsyncResult<QString>{QStringLiteral("{\"ok\":true}"), {}}); }
+    template<class Callback>
+    void wallet_claim_private_receiptAsyncResult(const QString&, const QString&, const QString&, Callback cb, Timeout)
+    {
+        auto& s=account_test::state; ++s.receiptClaims;
+        cb(logos::AsyncResult<QString>{s.receiptClaimReply,{}});
+    }
+    template<class Callback>
+    void wallet_check_private_receiptAsyncResult(const QString&, const QString&, Callback cb, Timeout)
+    {
+        auto& s=account_test::state; ++s.receiptChecks;
+        cb(logos::AsyncResult<QString>{s.receiptCheckReply,{}});
+    }
+
+    template<class Callback>
     void wallet_get_public_account_initial_keyAsyncResult(
         const QString& id, Callback cb, Timeout)
     {
@@ -342,6 +423,18 @@ struct TestFieldWallet {
     }
 
     template<class Callback>
+    void wallet_get_private_account_receive_keysAsyncResult(
+        const QString& id, Callback cb, Timeout)
+    {
+        auto& s=account_test::state;
+        s.privateKeyRequests << id;
+        const QString reply=s.privateKeyReplies.value(id, QStringLiteral("{\"ok\":false}"));
+        s.pendingPrivateKeys.emplace_back([cb,reply]() {
+            cb(logos::AsyncResult<QString>{reply, {}});
+        });
+    }
+
+    template<class Callback>
     void wallet_discover_tokenAsyncResult(
         const QString& account, const QString& definition, Callback cb, Timeout)
     {
@@ -355,6 +448,28 @@ struct TestFieldWallet {
             if (reply.isEmpty())
                 result.error.message = "transport";
             cb(result);
+        });
+    }
+
+    template<class Callback>
+    void wallet_discover_tokensAsyncResult(
+        const QString& account, const QString& definitions, Callback cb, Timeout)
+    {
+        auto& st=account_test::state;
+        ++st.tokenDiscoveryCalls;
+        const auto ids=QJsonDocument::fromJson(definitions.toUtf8()).array();
+        QJsonArray results;
+        for(const auto& id:ids) {
+            auto found=st.tokenReplies.find(id.toString());
+            QJsonObject result;
+            if(found!=st.tokenReplies.end())
+                result=QJsonDocument::fromJson(found->second.toUtf8()).object();
+            results.append(QJsonObject{{"definitionId",id},{"result",result}});
+        }
+        const auto reply=account_test::encode(QJsonObject{{"ok",true},{"results",results}});
+        Q_UNUSED(account);
+        st.pendingTokenDiscovery.push_back([cb,reply]() {
+            cb(logos::AsyncResult<QString>{reply, {}});
         });
     }
 
@@ -377,7 +492,10 @@ struct TestFieldWallet {
     template<class Callback>
     void wallet_zone_binding_previewAsyncResult(Callback cb, Timeout)
     {
-        cb(logos::AsyncResult<QString>{account_test::state.zonePreviewReply, {}});
+        auto& st=account_test::state;++st.zonePreviewCalls;
+        auto reply=st.zonePreviewReply;
+        if(st.deferZonePreview){st.pendingZonePreviews.push_back([cb,reply]{cb(logos::AsyncResult<QString>{reply,{}});});return;}
+        cb(logos::AsyncResult<QString>{reply, {}});
     }
 
     template<class Callback>
@@ -410,10 +528,11 @@ struct TestFieldWallet {
         auto& st = account_test::state;
         ++st.polls;
         st.lastPollId = requestId;
-        st.pendingPoll = [cb, requestId]() {
-            cb(logos::AsyncResult<QString>{account_test::encode({
+        const auto reply=st.pollReply.isEmpty()?account_test::encode({
                 {"ok", true}, {"requestId", static_cast<qint64>(requestId)},
-                {"status", "included"}}), {}});
+                {"status", "included"}}):st.pollReply;
+        st.pendingPoll = [cb, reply]() {
+            cb(logos::AsyncResult<QString>{reply, {}});
         };
     }
 
@@ -426,15 +545,23 @@ struct TestFieldWallet {
         ++st.unsignedReviews;
         st.lastReviewId = requestId;
         st.lastReviewMaximum = maxFee;
-        const QString reply = st.unsignedReviewReply.isEmpty()
-            ? account_test::encode({
+        const bool modeled = maxFee.startsWith(QStringLiteral("buffer:"));
+        const QString reply = !st.unsignedReviewReply.isEmpty() ? st.unsignedReviewReply :
+            modeled ? account_test::encode({{"ok", true}, {"requestId", static_cast<qint64>(requestId)},
+                {"feeReview", QJsonObject{
+                    {"kind", "public"}, {"maxCharge", "990"}, {"tip", "0"}, {"payer", "Payer1111"},
+                    {"limitChosenBy", "network_buffer"}, {"estimateUnavailable", false},
+                    {"feeAtHead", "900"}, {"reserveAtHead", "900"}, {"nextReserveCeiling", "1013"},
+                    {"quoteNonce", "1"}, {"quoteZone", QString(64, 'f')},
+                    {"bufferPercent", maxFee.mid(7)}, {"height", "1667"}}}})
+            : account_test::encode({
                 {"ok", true}, {"requestId", static_cast<qint64>(requestId)},
                 {"feeReview", QJsonObject{
                     {"kind", "public"}, {"maxCharge", maxFee}, {"tip", "0"},
-                    {"payer", "Payer1111"}, {"limitChosenBy", "user"},
-                    {"estimateUnavailable", "official_core_quote_signs_transaction"},
-                    {"height", "1667"}}}})
-            : st.unsignedReviewReply;
+                    {"payer", "Payer1111"}, {"limitChosenBy", "network_exact"},
+                    {"estimateUnavailable", false}, {"feeAtHead", "900"}, {"reserveAtHead", "900"},
+                    {"nextReserveCeiling", "1013"}, {"quoteNonce", "1"}, {"quoteZone", QString(64, 'f')},
+                    {"height", "1667"}}}});
         const bool fail = st.reviewTransportFailure;
         st.pendingReview = [cb, reply, fail]() {
             if (fail) {
@@ -446,8 +573,8 @@ struct TestFieldWallet {
     }
 
     template<class Callback>
-    void wallet_review_transferAsyncResult(
-        qulonglong requestId, Callback cb, Timeout)
+    void wallet_review_transfer_with_bufferAsyncResult(
+        qulonglong requestId, quint64 percent, const QString& maximum, Callback cb, Timeout)
     {
         auto& st = account_test::state;
         ++st.reviews;
@@ -465,9 +592,10 @@ struct TestFieldWallet {
                 {"ok", true}, {"requestId", static_cast<qint64>(requestId)},
                 {"feeReview", QJsonObject{
                     {"kind", privateFee ? "private" : "public"},
-                    {"maxCharge", "1200"}, {"tip", "5"},
+                    {"maxCharge", maximum.isEmpty() ? QString("1200") : maximum}, {"tip", "5"},
                     {"payer", "Payer1111"}, {"feeAtHead", "900"}, {"height", "1667"},
-                    {"chargeIsMaximum", !privateFee}}}})
+                    {"chargeIsMaximum", !privateFee}, {"bufferPercent", QString::number(percent)},
+                    {"reserveAtHead", "900"}, {"gasLimit", "409764"}}}})
             : st.reviewReply;
         const bool fail = st.reviewTransportFailure;
         st.pendingReview = [cb, reply, fail]() {
@@ -477,6 +605,85 @@ struct TestFieldWallet {
             }
             cb(logos::AsyncResult<QString>{reply, {}});
         };
+    }
+
+    template<class Callback>
+    void wallet_prepare_token_callAsyncResult(const QString&, const QString&, const QString&,
+        const QString&, const QString&, Callback cb, Timeout)
+    {
+        cb(logos::AsyncResult<QString>{QStringLiteral(R"({"ok":true,"requestId":88})"), {}});
+    }
+
+    template<class Callback>
+    void wallet_resolve_associated_token_recipientAsyncResult(const QString&,const QString&,const QString&,
+        const QString&,const QString&,Callback cb,Timeout)
+    {
+        auto& st=account_test::state;
+        ++st.associatedRecipientCalls;
+        const auto reply=st.associatedRecipientReply;
+        st.pendingAssociatedRecipient.push_back([cb,reply](){cb(logos::AsyncResult<QString>{reply,{}});});
+    }
+    template<class Callback>
+    void wallet_prepare_associated_token_callAsyncResult(const QString& owner,const QString& zone,const QString& program,
+        const QString& definition,const QString& operation,const QString& sourceKind,const QString& destinationKind,
+        const QString& destinationOwner,const QString& amount,Callback cb,Timeout)
+    {
+        auto& st=account_test::state;
+        ++st.associatedPrepareCalls;st.associatedPrepareArgs={owner,zone,program,definition,operation,sourceKind,destinationKind,destinationOwner,amount};
+        cb(logos::AsyncResult<QString>{QStringLiteral(R"({"ok":true,"requestId":99})"),{}});
+    }
+
+    template<class Callback>
+    void wallet_prepare_associated_private_token_callAsyncResult(const QString& owner,const QString& zone,const QString& program,
+        const QString& definition,const QString& recipient,const QString& amount,const QString& route,Callback cb,Timeout)
+    {
+        auto& st=account_test::state;
+        ++st.associatedPrepareCalls;st.associatedPrepareArgs={owner,zone,program,definition,recipient,amount,route};
+        cb(logos::AsyncResult<QString>{st.associatedPrivatePrepareReply.isEmpty()?QStringLiteral(R"({"ok":true,"requestId":100})"):st.associatedPrivatePrepareReply,{}});
+    }
+    template<class Callback>
+    void wallet_prepare_owned_private_token_callAsyncResult(const QString&, const QString&, const QString&,
+        const QString&, const QString&, const QString&, Callback cb, Timeout)
+    {
+        ++account_test::state.privateTokenPrepares;
+        cb(logos::AsyncResult<QString>{QStringLiteral(R"({"ok":true,"requestId":89})"), {}});
+    }
+    template<class Callback>
+    void wallet_prepare_foreign_private_token_callAsyncResult(const QString& account,const QString& zone,
+        const QString& program,const QString& definition,const QString& request,const QString& amount,Callback cb,Timeout)
+    {
+        auto& st=account_test::state;
+        ++st.foreignTokenPrepares;st.lastForeignToken={account,zone,program,definition,request,amount};
+        cb(logos::AsyncResult<QString>{st.foreignTokenPrepareReply.isEmpty()?QStringLiteral(R"({"ok":true,"requestId":90})"):st.foreignTokenPrepareReply, {}});
+    }
+    template<class Callback>
+    void wallet_prepare_token_receive_linkAsyncResult(const QString&,const QString&,const QString&,
+        const QString&,const QString&,Callback cb,Timeout)
+    {
+        ++account_test::state.tokenLinkPrepares;
+        const auto reply=account_test::state.linkPrepareReply;
+        cb(logos::AsyncResult<QString>{reply.isEmpty()?QStringLiteral(R"({"ok":true,"requestId":91})"):reply, {}});
+    }
+    template<class Callback>
+    void wallet_get_token_receive_linkAsyncResult(const QString&,const QString&,const QString&,
+        const QString&,Callback cb,Timeout)
+    {
+        ++account_test::state.tokenLinkReads;
+        const auto reply=account_test::state.linkReply;
+        account_test::state.pendingTokenLink=[cb,reply]() mutable {cb(logos::AsyncResult<QString>{reply,{}});};
+    }
+    template<class Callback>
+    void approval_review_owned_private_token_callAsyncResult(qulonglong, qulonglong, Callback cb, Timeout timeout)
+    {
+        account_test::state.privateTokenReviewTimeout=timeout.milliseconds;
+        ++account_test::state.privateTokenReviews;
+        cb(logos::AsyncResult<QString>{account_test::state.programQuoteReply, {}});
+    }
+    template<class Callback>
+    void approval_execute_owned_private_token_callAsyncResult(qulonglong, const QString&, Callback cb, Timeout)
+    {
+        ++account_test::state.privateTokenExecutes;
+        cb(logos::AsyncResult<QString>{account_test::state.privateTokenExecuteReply.isEmpty()?QStringLiteral(R"({"ok":false,"code":"token_review_again"})"):account_test::state.privateTokenExecuteReply, {}});
     }
 
     template<class Callback>
@@ -595,13 +802,14 @@ struct TestFieldWallet {
         const QString reply = st.autoSyncReply.isEmpty()
             ? account_test::encode({{"ok", true}, {"syncComplete", true},
                   {"privateSync", QJsonObject{{"state", "synced"}, {"lastSyncedMs", 1700000000000.0},
-                                              {"lastSyncedBlock", 42}}}})
+                                              {"lastSyncedBlock", 42}}},
+                  {"scanProgress", QJsonObject{{"startBlock", 42}, {"scannedBlock", 42}, {"targetBlock", 42}}}})
             : st.autoSyncReply;
         if (st.deferAutoSync) {
-            st.pendingAutoSync = [cb, reply]() { cb(logos::AsyncResult<QString>{reply, {}}); };
+            st.pendingAutoSync = [cb, reply, fail = st.autoSyncTransportFailure]() { cb(fail ? logos::AsyncResult<QString>{{}, {"timeout"}} : logos::AsyncResult<QString>{reply, {}}); };
             return;
         }
-        cb(logos::AsyncResult<QString>{reply, {}});
+        cb(st.autoSyncTransportFailure ? logos::AsyncResult<QString>{{}, {"timeout"}} : logos::AsyncResult<QString>{reply, {}});
     }
 
     template<class Callback>
@@ -621,12 +829,18 @@ struct TestFieldWallet {
         Callback cb,
         Timeout)
     {
+        ++account_test::state.sendRecoveryReads;
         const QString reply =
             account_test::state.sendRecoveryReply.isEmpty()
                 ? QStringLiteral(R"({"ok":true,"requests":[]})")
                 : account_test::state.sendRecoveryReply;
 
-        cb(logos::AsyncResult<QString>{reply, {}});
+        if (account_test::state.deferSendRecovery)
+            account_test::state.pendingSendRecovery.emplace_back([cb, reply]() mutable {
+                cb(logos::AsyncResult<QString>{reply, {}});
+            });
+        else
+            cb(logos::AsyncResult<QString>{reply, {}});
     }
 
     template<class Callback>
@@ -694,8 +908,17 @@ struct TestFieldWallet {
         };
     }
 
+    template<class Callback> void wallet_statusAsyncResult(Callback cb, Timeout) {
+        auto& st = account_test::state;
+        const QString reply = wallet_status();
+        if (st.deferStatus)
+            st.pendingStatus = [cb, reply]() { cb(logos::AsyncResult<QString>{reply, {}}); };
+        else
+            cb(logos::AsyncResult<QString>{reply, {}});
+    }
     QString wallet_status() {
-        const auto& st = account_test::state;
+        auto& st = account_test::state;
+        ++st.statusCalls;
         if (!st.statusReply.isEmpty())
             return st.statusReply;
         QJsonObject status{{"ok", true}, {"state", "open"},
@@ -703,6 +926,10 @@ struct TestFieldWallet {
             {"storagePath", st.storage}, {"syncComplete", true}};
         if (!st.privateSyncStatus.isUndefined())
             status.insert("privateSync", st.privateSyncStatus);
+        if (!st.privateInboxStatus.isEmpty()) {
+            status.insert("zoneBinding", "verified");
+            status.insert("privateInbox", st.privateInboxStatus);
+        }
         status.insert("explorerTransactionPrefix",
             st.explorerPrefixStatus.isEmpty() ? QJsonValue() : QJsonValue(st.explorerPrefixStatus));
         // Mirrors the core: both gates closed unless a test opens them.
@@ -774,7 +1001,17 @@ struct TestFieldWallet {
         auto& s = account_test::state;
         s.balanceAccount = id;
         if (!s.balanceReply.isEmpty()) return s.balanceReply;
-        return account_test::encode({{"ok", true}, {"balance", id.endsWith('b') ? "22" : "11"}});
+        QString kind;
+        for(const auto& value:s.inventories.value(s.storage))
+            if(value.toObject().value("accountId")==id)
+                kind=value.toObject().value("accountKind").toString();
+        return account_test::encode({{"ok", true}, {"accountId",id},{"accountKind",kind},{"balance", id.endsWith('b') ? "22" : "11"}});
+    }
+    template<class Callback> void wallet_get_balanceAsyncResult(const QString& id, Callback cb, Timeout) {
+        const auto reply=wallet_get_balance(id);
+        if(account_test::state.deferBalance)
+            account_test::state.pendingBalance=[cb,reply](){cb(logos::AsyncResult<QString>{reply,{}});};
+        else cb(logos::AsyncResult<QString>{reply,{}});
     }
     QString wallet_open(const QString&, const QString& storage,
                         const QString& password) {
@@ -964,17 +1201,29 @@ struct TestFieldWallet {
     }
 
     template<class Callback>
+    void approval_review_program_callAsyncResult(qulonglong, qulonglong, Callback cb, Timeout)
+    {
+        cb(logos::AsyncResult<QString>{account_test::state.programQuoteReply, {}});
+    }
+
+    template<class Callback>
     void approval_verify_program_sourceAsyncResult(qulonglong requestId,
-                                                        Callback cb, Timeout)
+                                                        Callback cb, Timeout timeout)
     {
         ++account_test::state.sourceVerifications;
+        account_test::state.programSourceTimeout=timeout.milliseconds;
         const auto reply = account_test::state.programSourceReply.isEmpty()
             ? account_test::encode({{"ok", true},
                 {"requestId", static_cast<qint64>(requestId)},
                 {"artifactStatus", "artifact_match_immutable"},
                 {"executionAuthorized", false}})
             : account_test::state.programSourceReply;
-        cb(logos::AsyncResult<QString>{reply, {}});
+        auto complete=[cb,reply,timeout,latency=account_test::state.programSourceLatency]() mutable {
+            if(latency>timeout.milliseconds)cb(logos::AsyncResult<QString>{QString(),{"timeout"}});
+            else cb(logos::AsyncResult<QString>{reply,{}});
+        };
+        if(account_test::state.deferProgramSource)account_test::state.programSourceCallback=complete;
+        else complete();
     }
 
     template<class Callback>

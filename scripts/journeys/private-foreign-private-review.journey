@@ -1,0 +1,11 @@
+timeout 45000
+step Automatic private-funded foreign-private unsigned reserve review
+expectvisible sendConfirmSummary
+expect sendConfirmSummary :: this.text.includes("Reviewed reserve") && this.text.includes("Maximum debit · not enforceable for private fees") && this.text.includes("their wallet must receive it")
+expectgone sendShieldingFeeBuffer
+step Cancel prepared private request without submission
+click sendCancelRequestButton
+expectvisible cancelPendingDialog
+click confirmPendingCancellation
+expectgone sendDialog
+expect draftsButton :: this.pending === false

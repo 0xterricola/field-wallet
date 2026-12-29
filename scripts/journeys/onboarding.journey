@@ -1,0 +1,27 @@
+# No wallet created or opened. Fresh package-only Basecamp profile.
+timeout 30000
+step Open Field Wallet
+click sidebar.app.field_wallet_ui
+expectvisible onboardingRecommendation
+expect recommendedWalletAction :: this.enabled === true && this.text === 'Create a wallet'
+step Inspect creation choices without creating a wallet
+click recommendedWalletAction
+expectvisible createChoice
+expectvisible chooseSharedWallet
+expectvisible chooseNamedWallet
+step Shared wallet form refuses an empty password
+click chooseSharedWallet
+expectvisible sharedCreateForm
+expect createSharedWalletButton :: this.enabled === false
+step Inspect shared advanced options
+scrollto sharedAdvancedToggle
+click sharedAdvancedToggle
+expectvisible sharedWalletSequencer
+step Return without creating
+scrollto sharedCreateBack
+click sharedCreateBack
+expectvisible createChoice
+step Separate wallet form refuses empty inputs
+click chooseNamedWallet
+expectvisible namedCreateForm
+expect createNamedWalletButton :: this.enabled === false

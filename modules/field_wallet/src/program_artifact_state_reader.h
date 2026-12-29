@@ -138,4 +138,42 @@ ProgramArtifactMatch verifyPinnedProgramState(
     }
 }
 
+// Collect exactly the user ELF from a fresh immutable loader chain. This is
+// not source reproducibility; the pinned quote engine separately recomputes
+// the program image from these bytes and the fixed protocol kernel.
+inline constexpr std::size_t kGenericUserElfLimit=2*1024*1024;
+template<class Read,class ContextValid>
+std::optional<std::vector<std::uint8_t>> readImmutableGenericUserElf(
+    const std::string& program,const std::string& image,Read&& read,ContextValid&& current)
+{
+    std::string loader_id;for(int i=0;i<32;++i) loader_id+="fe";
+    if(!isProgramIdentityHex(program,64)||!isProgramIdentityHex(image,64)||
+       program==loader_id||program==std::string(64,'0')) return std::nullopt;
+    auto get=[&](const std::string& account)->std::optional<std::vector<std::uint8_t>> {
+        if(!current()) return std::nullopt;
+        auto raw=read(account);
+        if(!current()||!raw) return std::nullopt;
+        return selectProgramLoaderEvidence(true,*raw,loader_id);
+    };
+    auto header=get(program);if(!header) return std::nullopt;
+    auto h=decodeProgramLoaderHeader(loaderBytesHex(*header));
+    if(!h||!h->immutable||h->image_id!=image) return std::nullopt;
+    std::set<std::string> seen{program};
+    std::optional<std::string> next=h->first_segment;
+    std::vector<std::uint8_t> elf;
+    while(next){
+        if(*next==loader_id||*next==std::string(64,'0')||seen.size()>kLoaderSegmentCountLimit||
+           !seen.insert(*next).second) return std::nullopt;
+        auto bytes=get(*next);if(!bytes) return std::nullopt;
+        auto segment=decodeProgramLoaderSegment(*bytes);
+        if(!segment||segment->bytecode.empty()||segment->bytecode.size()>kProgramSegmentPayloadLimit||
+           segment->bytecode.size()>kGenericUserElfLimit-elf.size()) return std::nullopt;
+        elf.insert(elf.end(),segment->bytecode.begin(),segment->bytecode.end());
+        next=std::move(segment->next);
+    }
+    auto last=get(program);
+    if(!last||*last!=*header||elf.empty()||!current()) return std::nullopt;
+    return elf;
+}
+
 } // namespace field

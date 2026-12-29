@@ -412,7 +412,7 @@ LOGOS_TEST(module_routes_foreign_sends_through_the_reviewed_path)
 
     // Review and execution recheck the foreign recipient is not owned and,
     // for foreign deshielding, still admitted.
-    const auto review = functionBody("std::string FieldWalletModule::wallet_review_transfer(");
+    const auto review = functionBody("std::string FieldWalletModule::wallet_review_transfer_with_buffer(");
     LOGOS_ASSERT_TRUE(review.find("field::isWalletDeshieldingRoute(*request)") != std::string::npos);
     LOGOS_ASSERT_TRUE(review.find("foreign_shielding\n            ? !destination") != std::string::npos);
     const auto exec = functionBody("std::string FieldWalletModule::approval_execute_transaction_impl(");
@@ -441,10 +441,10 @@ LOGOS_TEST(private_token_holdings_need_synchronized_private_state)
     const auto kind_check = discover.find("const bool private_holder = selected->account_kind == field::AccountKind::Private;");
     LOGOS_ASSERT_TRUE(kind_check != std::string::npos);
     const auto first_sync = discover.find("private_holder && (sync_incomplete_ || !privateStateSynced())");
-    const auto read = discover.find("modules().lez_core.get_account_private(lower_account, &holding_error)");
+    const auto read = discover.find("walletRuntime().lez_core.get_account_private(lower_account, &holding_error)");
     LOGOS_ASSERT_TRUE(first_sync != std::string::npos && read != std::string::npos && first_sync < read);
     LOGOS_ASSERT_TRUE(discover.find("private_holder && (sync_incomplete_ || !privateStateSynced())", read) != std::string::npos);
-    LOGOS_ASSERT_TRUE(discover.find("modules().lez_core.get_account_public(lower_account, &holding_error)") != std::string::npos);
+    LOGOS_ASSERT_TRUE(discover.find("walletRuntime().lez_core.get_account_public(lower_account, &holding_error)") != std::string::npos);
     LOGOS_ASSERT_TRUE(discover.find("\"private_state_synced\" : \"public_state\"") != std::string::npos);
     LOGOS_ASSERT_TRUE(discover.find("{\"executionSupported\", false}") != std::string::npos);
     // Trusted wallet UI only; never an app endpoint.
@@ -453,7 +453,18 @@ LOGOS_TEST(private_token_holdings_need_synchronized_private_state)
     std::size_t at = 0;
     while ((at = kModuleSource.find("std::string FieldWalletModule::provider_", at)) != std::string::npos) {
         const auto end = kModuleSource.find("\n}\n", at);
-        LOGOS_ASSERT_TRUE(kModuleSource.substr(at, end - at).find("discoverTokenImpl(") == std::string::npos);
+        const auto body=kModuleSource.substr(at,end-at);
+        if (body.starts_with("std::string FieldWalletModule::provider_get_public_token_balance(") ||
+            body.starts_with("std::string FieldWalletModule::provider_get_public_token_holdings(")) {
+            const auto read=body.find("discoverTokenImpl(account_id,definition,nullptr,true)");
+            LOGOS_ASSERT_TRUE(read!=std::string::npos && body.find("discoverTokenImpl(",read+1)==std::string::npos);
+            LOGOS_ASSERT_TRUE(body.find("AccountBalanceRead")<read && body.find("AccountKind::Public")<read);
+            const std::string permission_check=body.find("if (!authorized())")!=std::string::npos
+                ? "if (!authorized())" : "if(!authorized())";
+            LOGOS_ASSERT_TRUE(body.find(permission_check)<read && body.rfind(permission_check)>read &&
+                body.rfind(permission_check)!=std::string::npos);
+            LOGOS_ASSERT_TRUE(discover.find("if (public_only && private_holder) return")<discover.find("get_account_private("));
+        } else LOGOS_ASSERT_TRUE(body.find("discoverTokenImpl(")==std::string::npos);
         LOGOS_ASSERT_TRUE(kModuleSource.substr(at, end - at).find("get_account_private(") == std::string::npos);
         at = end;
     }

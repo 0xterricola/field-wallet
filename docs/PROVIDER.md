@@ -15,8 +15,8 @@ The provider never exposes unrestricted wallet access.
 - Connecting an account never grants permission to sign future transactions.
 - Transactions are proposals until the user explicitly approves them.
 - Signing and submission remain under Field's control.
-- The provider API does not depend on whether an account uses a software
-  signer or a hardware signer such as Keycard.
+- Provider grants are for software-signed accounts in this release.
+  Hardware-signer (Keycard) accounts cannot be chosen for a connection.
 
 ## Initial flow
 
@@ -108,24 +108,19 @@ Field must:
 6. ask the user to approve or reject
 7. only then call LEZ Core
 
-## Draft provider surface
+## Implemented provider surface
 
-Names are provisional until we establish the appropriate Logos module and SDK
-transport.
-
-    connect()
-    disconnect()
-    getConnection()
-    getAccounts()
-    getBalance(account)
-    requestTransaction(request)
-
-Possible wallet-side management operations:
-
-    listConnections()
-    getPermissions(app)
-    revokePermissions(app)
-    listPendingApprovals()
+The implemented surface is the scoped connection and proposal API documented
+under [Connection scopes](#connection-scopes) below and in the
+[C++ SDK](../sdk/cpp/README.md): `provider_request_connection`,
+`provider_get_connection_status`, `provider_get_accounts`,
+`provider_get_balance`, the native-route proposal endpoints,
+`provider_propose_program_call`, `provider_attach_program_idl`,
+`provider_get_my_pending_program_call` and
+`provider_get_transaction_status`. There is no app-side disconnect call: the
+user disconnects an app in Field under **Connected apps**, which durably
+revokes its grants and closes its open proposals. Apps never sign, submit or
+set fees.
 
 ## Transaction request
 
@@ -166,7 +161,7 @@ An app asks for a connection with `provider_request_connection` (SDK:
 | `account.identity.read` | Learn the one public account the user chose (`getAccounts`) |
 | `account.identity.read`, `account.balance.read` | As above, plus read that account's native balance (`getBalance`) |
 | `account.identity.read`, `transaction.propose` | As in the first row, plus propose native transfers from that account for the user to review and send in Field |
-| `account.identity.read`, `public_program.propose` | As in the first row, plus queue app-encoded public program calls for review in Field (review only) |
+| `account.identity.read`, `public_program.propose` | As in the first row, plus queue app-encoded public program calls for review and, after explicit approval, adapter execution in Field |
 | identity plus any combination of the three | Each of the above |
 
 Rules:
@@ -212,12 +207,14 @@ An app with `transaction.propose` calls `provider_propose_public_transfer`
 with the zone it built the request for; Field records the app, wallet,
 account, zone, recipient and amount. The proposal does nothing by itself.
 
-1. The user opens it in **Requests** and chooses **Review in Send** (from the
-   requested account). Field calls `approval_adopt_provider_transfer` with the
+1. The user switches to the requested account, opens its **Requests**, and chooses **Review in Send**. A wallet-wide badge alerts to other-account requests; switching accounts never opens or approves a proposal automatically. Field calls `approval_adopt_provider_transfer` with the
    exact terms shown, and Field Core refuses any other terms; the proposal is
    linked to one new wallet Send and can never be adopted again.
-2. The Send is reviewed like any Send: the user sets the maximum fee and sees
-   the maximum debit, then approves.
+2. The Send is reviewed like any Send: for a public-funded route the user
+   approves an enforceable maximum fee and sees the maximum debit; for a
+   private-funded route the user approves a reviewed reserve, which is not
+   an enforceable maximum and may be repriced at submission. Then the user
+   approves.
 3. Just before submitting, Field checks again, with no network call, that the
    proposal is still open and unchanged, that the wallet is the same and still
    bound to the proposal's zone, and that the app still holds the transfer
@@ -245,11 +242,52 @@ received it. Worked example: `sdk/cpp/examples/native-routes`.
 ### Program calls
 
 App program calls are generic: the app encodes the instruction; Field shows
-the raw bytes and, only through an explicit review adapter bound to a verified
-zone and program (Testimonial v1 is the reference adapter), a decoded effect.
-Bytecode, registry and source-rebuild evidence are reported separately.
-Execution of program calls and token writes stays unavailable on official
-Core 0.8.1 (actor authorization is not preserved).
+the exact raw bytes, live registry freshness and the author's source/build claim.
+No app-specific decoder or embedded reference artifact is shipped.
+
+Field decodes a call only with the program's registered IDL, using the LEZ
+Program Registry to bind the descriptor bytes to the live program image.
+This checks the descriptor's integrity, not the semantics of its labels:
+
+1. The app attaches the IDL bytes to its pending request with
+   `provider_attach_program_idl(request_id, idl_hex)`. Field resolves the program's
+   deployer entry (pinned registry identity, checked around the read) and keeps
+   the bytes only when the entry is fresh (its claimed image is the live image)
+   and their SHA-256 and size equal the entry's IDL reference. They are stored
+   content-addressed and hashed again at every review.
+2. In review, Field decodes the exact instruction by the IDL's own field list
+   (SPEL v2 `messages` with a one-byte tag, or SPEL v1 instructions with a
+   one-byte discriminator; Borsh primitives, strings, options, vectors, arrays,
+   structs and enums, the registry codec's rules). Text that is invisible or
+   reorders other text is shown escaped.
+3. Anything else is shown raw with its reason: no fresh entry, no attached IDL,
+   a hash or size mismatch, an IDL over 120 KiB, malformed or unsupported IDLs,
+   an unknown message tag, truncated or trailing bytes, or more than 128
+   decoded values. Nothing undecodable is presented as verified.
+
+A hash-verified IDL describes the declared inputs, not the resulting asset
+movements, allowances or recipients. Registry freshness does not prove a
+source rebuild, and a publisher display label does not prove identity.
+Field reports these separately and does not claim a local source rebuild.
+
+The Field-owned adapter supports reviewed public program calls with one
+owned public Schnorr actor, a distinct immutable registered program and
+a matching decoded instruction. An unsigned simulation of the exact bytes
+and immutable image must succeed in the current session before fee review.
+The simulation and submitted authority are restricted to the signer's
+record in that program. Native asset movement is not authorized; the signer
+pays the network fee. A program's opaque state may still represent balances
+or unlimited permissions. Field cannot infer or verify these program-specific
+effects solely from arbitrary IDL field labels. The approval screen explains
+this uncertainty; the user must verify the behavior, or reject the call.
+
+Mutable or unregistered code, missing or stale registry identity or IDL,
+unsupported actor shape, unavailable unsigned simulation, and invalid
+account or permission context cannot execute through this path. The current
+generic path does not authorize private or multiple-actor execution. Typed
+fungible-token writes require their own verified review/execution path; they
+are not disguised as generic calls. The standalone Core 0.8.1 authorization
+defect remains upstream; the adapter does not alter that interface.
 
 Original design list of capabilities:
 
@@ -290,19 +328,27 @@ Third-party applications must never:
 - read unauthorized private balances
 - silently expand their permissions
 
-Field enforces these rules for requests that reach it. In Basecamp, LEZ Core's
-wallet session is shared, and by default another module can call `lez_core`
-directly and avoid Field altogether. Field cannot prevent that by itself; see
-[Basecamp security boundaries](BASECAMP_SECURITY.md) for the hardened access
-policy, the operator and module paths, and the JSON-RPC Bridge rule.
+Field enforces these rules for requests that reach it. Field's adapter owns
+its own private wallet session and declares no `lez_core` dependency; a
+separate `lez_core` module has no reference to Field's wallet handle. That
+does not protect against malicious native code running as the user's OS
+account. See [Basecamp security boundaries](BASECAMP_SECURITY.md) for the
+caller-identity limits, operator/module paths and the JSON-RPC Bridge rule.
 
-## Open questions
+## Status notes
 
-- Exact transport between third-party Basecamp modules and field_wallet
-- Session/application identity representation
-- Persistent permission storage format
-- Transaction instruction decoding strategy
-- Program registry integration
-- ~~Whether public balance reads require approval after initial connection~~:
-  yes. They need the explicitly approved `account.balance.read` scope.
-- Provider SDK language/package format
+- Transport is authenticated Logos module calls from the app's module
+  context; provider calls must not be exposed through a shared bridge
+  identity.
+- Public balance reads need the explicitly approved
+  `account.balance.read` scope; identity alone does not imply it.
+- Program-call review decodes only with the program's registered,
+  hash-checked IDL. Registry freshness, IDL integrity, recorded rebuild
+  evidence and publisher identity are separate checks and are labelled
+  separately; none of them is an execution approval.
+- Reviewed generic public calls execute through Field's adapter over the
+  unchanged official LEZ 0.4.1 WalletCore APIs, not through the standalone official
+  Core 0.8.1 generic interface, which drops actor authorization. Ordinary
+  user-package manual acceptance of that path, including the signed compact
+  review UI, is pending.
+- Typed token proposals support public initialization and all seven user journeys from public or private sources to public, owned-private and token-specific external private holdings. Public associated holding reads use the public owner’s existing balance grant; typed associated proposals use the authorized public owner, not the derived holding as signer. Private balance and owned-private recipient access remain separately approved. Private/link initialization and Inbox claims are wallet-only. Field requires exact reviewed terms, destination access where applicable, and the separate [token trust policy](TOKENS.md). Final live acceptance is pending.

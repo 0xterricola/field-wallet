@@ -1,0 +1,63 @@
+# OPTIONAL, NOT run by run-macos.sh. Only an already verified NEW unfunded
+# disposable loopback wallet, open on public account with no pending requests.
+# Never run on existing or real wallet/profile; no creation or signing here.
+timeout 30000
+step Public account dashboard
+expectvisible openWalletContent
+expectvisible accountSelector
+expectvisible sendButton
+expectvisible receiveButton
+expect draftsButton :: this.enabled === true && this.pending === false
+expect pendingProviderApprovalButton :: this.enabled === true && this.pending === false
+step Empty Drafts
+click draftsButton
+expectvisible emptyDraftsMessage
+expect emptyDraftsMessage :: this.text === 'No drafts for this account.'
+click emptyDraftsClose
+expectgone emptyDraftsDialog
+step Empty Requests
+click pendingProviderApprovalButton
+expectvisible emptyRequestsMessage
+expect emptyRequestsMessage :: this.text === 'No pending app requests.'
+click emptyRequestsClose
+expectgone emptyRequestsDialog
+step Public assets refresh affordance
+expect refreshTrackedAssetsButton :: this.actionLabel === "Refresh assets"
+step Receive opening and closing
+click receiveButton
+expectvisible receiveDialog
+expectvisible receiveAddressText
+expect receiveDialog :: this.addressKind === "public"
+click receiveCloseButton
+expectgone receiveDialog
+step Inactive future actions and Activity scope
+scrollto bridgeButton
+expect bridgeButton :: this.enabled === false
+expect stakeButton :: this.enabled === false
+expect empowerButton :: this.enabled === false
+expect zonesButton :: this.enabled === false
+expectgone privateInboxButton
+scrollto activityScopeAllAccounts
+click activityScopeAllAccounts
+expect activityScopeAllAccounts :: this.selected === true
+click activityScopeThisAccount
+expect activityScopeThisAccount :: this.selected === true
+expectvisible activityRecordedOnlyNote
+expectgone networkScanTitle
+
+step Privacy covers wallet without locking
+click privacyButton
+expect privacyButton :: this.actionLabel === "Show wallet contents"
+click privacyButton
+expect privacyButton :: this.actionLabel === "Hide wallet contents"
+step Compose and cancel without preparing
+scrollto sendButton
+click sendButton
+expectvisible sendDialog
+expectvisible sendCompose
+expect sendPrepareButton :: this.enabled === false
+click sendRecipientOwnerMine
+expectvisible sendOwnedPicker
+expect sendPrepareButton :: this.enabled === false
+click sendCloseButton
+expectgone sendDialog

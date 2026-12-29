@@ -10,6 +10,8 @@
 #include <QJsonObject>
 #include <QString>
 #include <QTimer>
+#include <QElapsedTimer>
+#include <QDeadlineTimer>
 
 #include <memory>
 
@@ -93,6 +95,8 @@ public slots:
     void prepareForeignPrivateSend(QString sender, QString recipientKeys,
         QString amountBaseUnits) override;
 
+    void reviewWalletSendWithBuffer(qulonglong requestId, quint32 percent) override;
+    void reviewShieldingAtMaximum(qulonglong requestId, quint32 percent, QString maximum) override;
     void reviewWalletSendWithMaximum(qulonglong requestId, QString maxFee) override;
     void reviewWalletSend(
         qulonglong requestId) override;
@@ -124,6 +128,11 @@ public slots:
     void refreshRecipientReadiness(QString recipient) override;
     void refreshReceiveInitialKey(QString accountId) override;
     void refreshReceivePrivateKeys(QString accountId) override;
+    void refreshPrivateInbox(QString accountId) override;
+    void reviewPrivateReceipt(QString accountId, QString position, QString payerId, QString bufferPercent) override;
+    void claimPrivateReceipt(QString accountId, QString position, QString approvalDigest) override;
+    void checkPrivateReceipt(QString accountId, QString position) override;
+    void clearPrivateReceiptReview() override;
     void clearTokenTransferPreflight() override;
     void preflightTokenTransfer(QString recipientAddress, QString amountRaw) override;
     void prepareTokenInitialization() override;
@@ -133,6 +142,14 @@ public slots:
     void cancelPendingTokenInitialization(qulonglong requestId) override;
     void resumePendingTokenInitialization(qulonglong requestId) override;
     void prepareTokenTransfer() override;
+    void resolveAssociatedTokenRecipient(QString owner, QString destinationKind) override;
+    void clearAssociatedTokenRecipient() override;
+    void prepareAssociatedTokenCall(QString operation, QString sourceKind, QString destinationKind, QString destinationOwner, QString units) override;
+    void prepareAssociatedPrivateTokenCall(QString recipientOrLink, QString units, QString route) override;
+    void prepareOwnedPrivateTokenTransfer(QString recipient, QString units) override;
+    void prepareForeignPrivateTokenTransfer(QString receiveRequest, QString units) override;
+    void prepareTokenReceiveLink(QString payerId) override;
+    void loadTokenReceiveLink() override;
     void reviewTokenTransferWithTip(QString tipBaseUnits) override;
     void executeTokenTransfer(QString attemptId) override;
     void cancelPendingTokenTransfer(qulonglong requestId) override;
@@ -144,12 +161,11 @@ public slots:
     void reviewWalletSendWithTip(qulonglong requestId, QString tipBaseUnits) override;
     void verifyApprovalProgramSource(QString requestId, QString programId, QString zoneId) override;
     void clearApprovalProgramVerification() override;
-    void reviewWalletTestimonial(QString text, QString username, QString maxFee) override;
-    void reviewAppTestimonial(QString requestId, QString programId, QString zoneId, QString payer,
-                              QString text, QString username, QString maxFee) override;
-    void publishTestimonial(QString requestId, QString maxFee) override;
-    void checkTestimonialPublication(QString requestId) override;
-    void clearTestimonialReview() override;
+    void reviewApprovalProgramFee(QString requestId, int bufferPercent) override;
+    void clearApprovalProgramFee() override;
+    void reviewOwnedPrivateTokenFee(QString requestId, int bufferPercent) override;
+    void executeOwnedPrivateToken(QString requestId, QString digest) override;
+    void executeApprovalProgram(QString requestId, QString digest) override;
     void bindWalletZone(QString zoneId) override;
 
     void cancelPendingWalletTransaction(
@@ -164,6 +180,7 @@ public slots:
     void disconnectApp(QString reviewedSnapshot, QString moduleName,
                        QString moduleInstance) override;
     void refreshExecutionAvailability() override;
+    void setForegroundActive(bool active) override;
     void rejectTransaction(QString requestId) override;
     void executeTransaction(QString requestId, QString confirmationToken) override;
     void executeKeycardTransaction(QString requestId, QString pin) override;
@@ -173,14 +190,42 @@ public slots:
     void runAutoSync();
 
 private:
+    void loadTokenReceiveLinkAttempt(unsigned remaining,QDeadlineTimer deadline);
+    void prepareForeignTokenAttempt(QJsonObject token,QString receiveRequest,QString amount,QString route,
+        QString wallet,QString snapshot,quint64 contextGeneration,quint64 discoveryGeneration,
+        unsigned remaining,QDeadlineTimer deadline);
+    void queueTokenRequest(bool transfer);
+    void reviewProgramFeeImpl(QString requestId, int bufferPercent, bool privateRoute);
+    void executeProgramImpl(QString requestId, QString digest, bool privateRoute);
+    void refreshApprovalsImpl(bool preserveOutcome, qulonglong autoPollId = 0);
     void resetAutoSync();
     void scheduleAutoSync(int delay_ms);
     void applyPrivateSync(const QJsonValue& value);
+    bool applyPrivateScanProgress(const QJsonObject& result, qint64 previous = -1);
+    void continuePrivateScan(quint64 generation, QString account, QString storage, qint64 previous, bool entry = false, unsigned batches = 0);
+    void beginPrivateScan(bool entry);
+    void loadSelectedBalance();
+    void refreshSelectedAssets();
     bool autoSyncAllowed() const;
     QTimer* m_autoSyncTimer = nullptr;
     quint64 m_autoSyncGeneration = 0;
     int m_autoSyncFailures = 0;
+    // Saved progress only; reset on a new selected scope. Never makes balances fresh.
+    qint64 m_privateCatchupCursor = -1;
+    bool m_privateScanUnverified = false;
+    void resetPrivateCatchup();
+    bool privateZoneVerified() const;
+    bool tokenReviewZoneMatches(const QString& zone) const;
+    void privateZoneChanged();
+    bool m_zonePreviewInFlight = false;
+    quint64 m_zonePreviewGeneration = 0;
     bool m_autoSyncInFlight = false;
+    bool m_autoSyncAwaitingStatus = false;
+    bool m_foregroundActive = false;
+    bool m_executionStatusInFlight = false;
+    quint64 m_executionStatusGeneration = 0;
+    void applyExecutionAvailability(const QString& raw);
+    void executeWalletSendImpl(QString attemptId, qulonglong requestId, bool freshStatus);
     void syncRemoteActivityImpl(QString firstBlock, bool rescan);
     void clearRemoteActivity();
     quint64 m_connectionGeneration = 0;
@@ -200,7 +245,7 @@ private:
                           QString target, QString instance,
                           QString accountId, QString accountKind);
     void clearAccountData();
-    void loadAccountsAndBalance(const QString& preferredAccountId = QString());
+    void loadAccountsAndBalance(const QString& preferredAccountId = QString(), bool privateEntry = false);
     void createAccount(bool isPrivate);
     void loadSavedWallets();
     void loadWalletPreference();
@@ -224,20 +269,40 @@ private:
     QString m_displaySettingsFile;
     LogosModules* m_logos;
     quint64 m_requestContextGeneration = 0;
+    QString m_uncertainAssociatedRequest;
 
     // Tokens: each discovery, refresh and invalidation advances its
     // generation, so a late reply never restores an old view.
     quint64 m_tokenDiscoveryGeneration = 0;
+    quint64 m_associatedTokenRecipientGeneration = 0;
 
     // Readiness and Receive keys (candidate): each request and invalidation
     // advances its generation, so a late reply never restores old state.
     quint64 m_readinessGeneration = 0;
     quint64 m_tokenPreflightGeneration = 0;
     quint64 m_programVerificationGeneration = 0;
+    void forgetApprovalProgramFee();
+    void invalidateCoreProgramFee();
     void executeApproval(qulonglong requestId);
     quint64 m_recipientReadinessGeneration = 0;
     quint64 m_receiveKeyGeneration = 0;
     quint64 m_receivePrivateKeysGeneration = 0;
+    quint64 m_privateInboxGeneration = 0;
+    quint64 m_privateInboxSyncRefreshEpoch = 0;
+    // A successful wallet-wide sync owes exactly one selected-account Inbox read.
+    bool m_privateInboxExplicitRefresh = false;
+    void queuePrivateInboxAfterSync();
+    void continuePrivateInboxAfterSync(quint64 epoch, QString account, QString storage,
+                                       QString zone, unsigned waits = 0);
+    void invalidatePrivateInboxSyncRefresh();
+    quint64 m_privateReceiptGeneration = 0;
+    // A lost/unverified quote response cannot authorize another quote until
+    // the exclusive Core Inbox read proves this exact credit is pending.
+    QHash<QString,QJsonObject> m_unverifiedReceiptReviews;
+    QString privateReceiptReviewKey(const QString& account,const QString& position) const;
+    bool privateInboxContext(const QString& account) const;
+    void invalidatePrivateInbox();
+    void receiptOperation(QString account, QString position, QString digest, bool claim);
     QString m_readinessStorage;
     QString m_readinessZone;
     QJsonObject m_readinessAccounts;
@@ -248,16 +313,37 @@ private:
                                   const QString& initialKey, const QString& code);
     void publishReceivePrivateKeys(const QString& accountId, const QString& state,
                                    const QString& shareText, const QString& code);
+    bool m_accountDisplayPending=false;
+    bool m_privateEntryPending=false;
+    bool m_dashboardReadinessPending=false;
+    QElapsedTimer m_dashboardLoadTimer;
+    void maybeStartAccountDisplay();
+    void maybeStartDashboardReadiness();
     quint64 m_assetRefreshGeneration = 0;
+    quint64 m_autoTrackGeneration = 0;
+    bool m_autoTrackInFlight = false;
+    unsigned m_autoTrackSyncRetries = 0;
+    void rememberHoldingInitialization(const QString& wallet,const QJsonObject& token,
+                                       qulonglong requestId,const QString& mode);
+    void autoTrackCreatedHoldings(const QJsonArray& verified);
+    bool persistTrackedAsset(const QString& wallet,const QString& account,const QString& entry);
+    void forgetPendingTokenTracking(const QString& wallet,const QString& account,const QString& entry);
     void clearTokenViews();
     void resolveTrackedAsset(quint64 generation, QString storage,
-                             QString account, int index);
+                             QString account, int index, unsigned retry=0);
 
+    quint64 m_historyRefreshGeneration = 0;
+    // Wallet/account changes invalidate dashboard reads; same-scope asset
+    // refresh invalidates send terms only.
+    quint64 m_dashboardContextGeneration = 0;
+    void refreshWalletTransactionsAndPoll(qulonglong autoPollId);
+    void refreshWalletTransactionsAttempt(quint64 context, quint64 series,
+                                          unsigned retry, qulonglong autoPollId);
     quint64 m_sendContextGeneration = 0;
     void clearCanceledPreparation(qulonglong requestId);
     bool m_sendPreparedForContext = false;
 
-    void invalidateSendPreparation();
+    void invalidateSendPreparation(bool scopeChanged = true);
 
     // Receive details: every request and every invalidation advances the
     // generation, so only the reply to the latest request, for the account
@@ -283,6 +369,9 @@ private:
     // journal shows them Pending.
     QHash<QString, QJsonObject> m_unresolvedReviews;
     QSet<QString> m_reconcilingReviews;
+    // Coalesce a pending-list refresh requested while a review/list RPC is
+    // busy. Context invalidation drops it; no optimistic local draft record.
+    bool m_sendRecoveryRefreshQueued = false;
     void markReviewUnresolved(
         qulonglong requestId,
         const QString& key,

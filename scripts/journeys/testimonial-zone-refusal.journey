@@ -1,0 +1,11 @@
+# Run only on a fresh, open, isolated loopback fixture with ordinary release Core.
+timeout 30000
+step Testimonial refuses unverified wallet context
+click sidebar.app.testimonial_ui
+expectvisible connectButton
+expect connectButton :: this.enabled === true
+click connectButton
+expectvisible errorText
+expectvisible connectButton
+expectgone proposeButton
+expectgone checkConnectionButton

@@ -1,82 +1,48 @@
-# Field Wallet catalog and publication (human approval required)
+# Field Wallet catalog and publication
 
-Everything on this page is prepared, not done. Nothing has been signed,
-pushed, tagged, uploaded or published.
+The [Terricola catalog](https://github.com/0xterricola/terricola-modules) is the sole publication route for Field Wallet and Testimonial. This source repository provides the modules, SDK, tests and local acceptance tools; it does not assemble or publish catalog releases.
 
-## What a fresh install needs
+## Catalog installation
 
-1. **The official Logos catalog, enabled.** It provides `lez_core` 0.8.1,
-   which `field_wallet` depends on.
-2. **Field's catalog.** It is a repository holding:
-   - `logos-repo.json` at the repository root (schema 1). Its
-     `trustedSigners` field names Field's release DID.
-   - one GitHub release per package, named `<name>-v<version>`. Each release
-     holds the signed `.lgx` and a `sidecar.json`.
-   - a rolling `index` release whose `index.json` is rebuilt from those
-     releases.
+Once the release is published, add Terricola in Basecamp's package manager. Field owns one Rust WalletCore session; it does not require a separate catalog `lez_core` module:
 
-   This is the same layout the official `logos-modules-release` uses.
-3. **The user trusts "Field Wallet Release"** when Basecamp asks.
+    https://raw.githubusercontent.com/0xterricola/terricola-modules/main/logos-repo.json
 
-Only `field_wallet` and `field_wallet_ui` are cataloged. SDK examples are
-not.
+Trust the reviewed Field Wallet Release signer in Basecamp. The catalog initially contains four packages: `field_wallet`, `field_wallet_ui`, `testimonial` and `testimonial_ui`. Native Routes probes and the CLI are not catalog modules.
 
-## Steps, each approved by a maintainer
+## Maintainer release process
 
-1. **Commit the release pass** (go-ahead required).
-2. **Build and check the packages on macOS:**
-   `scripts/release/build-packages.sh OUT [--with-testimonial] [--with-cli]`. It
-   requires a clean checkout and the official Core and LEZ pins and reviewed
-   icons, builds the release pair through `scripts/basecamp/package.sh` and the
-   separate Testimonial app (`--with-testimonial`) and CLI (`--with-cli`) from the
-   same commit, and runs `lgx verify` and `check-lgx.sh` (including the
-   local-devnet exclusion) on every package. The Testimonial app is installed
-   from files; only the release pair is catalogued.
-3. **Sign.** Run the protected workflow **Field Wallet Signed Release
-   Candidates** on `main` and approve it in the `field-release` environment
-   ([RELEASE_SIGNING.md](RELEASE_SIGNING.md)). It produces
-   `field-signed-candidates`, which holds the two signed packages and
-   `catalog-hashes.json`.
-4. **Prepare the catalog** from the signed artifact:
-   ```sh
-   FIELD_RELEASE_DID='did:jwk:…' FIELD_REPOSITORY='<owner>/<repo>' \
-     scripts/release/prepare-catalog.sh field-signed-candidates catalog-out
+Follow the [canonical catalog guide](https://github.com/0xterricola/terricola-modules/blob/main/CATALOG.md). In order:
+
+1. Complete source acceptance and merge the reviewed Field revision; [rebind the catalog](RELEASE_REBIND.md) to that exact source revision and tree. Update all four catalogued versions to the matching source metadata (currently all four are `0.2.0`), and request both `darwin-arm64,linux-amd64`. The earlier public binding and macOS-only variant are not the final release.
+2. In the catalog's **Field release (official action)** workflow, run
+   `build-only` separately for each of the four modules, then repeat
+   independently (eight fresh successful attempt-one runs, one catalog commit).
+   Collect two matching manifest sets with the existing reviewed-set tool.
+   Require both named platform jobs in every run and both actual platform
+   variants in each verified merged package. The official action can silently
+   filter a requested unsupported system or merge only successful jobs; the
+   requested variants and an empty `missingVariants` list alone prove nothing.
+   Before signing the merged unsigned packages, check:
+
+   ```bash
+   lgx verify "$package"
+   lgx manifest "$package" --json | jq -e '
+     ((.main | keys | sort) == ["darwin-arm64","linux-amd64"])
+     and (.hashes["variants/darwin-arm64"] | type == "string")
+     and (.hashes["variants/linux-amd64"] | type == "string")'
    ```
-   Before writing anything, the script re-runs
-   `scripts/release/verify-signed-lgx.sh` on both packages (signer, trust,
-   name, version, variants, key-file names) and requires the fresh hashes to
-   equal `catalog-hashes.json`. It also refuses a local-devnet Field Core.
-   It then writes:
-   - `logos-repo.json`, from `catalog/logos-repo.template.json`;
-   - one folder per release, holding the signed `.lgx` and a `sidecar.json`
-     in the official format;
-   - `PUBLISH.md`, with the exact `gh release create` commands.
 
-   It runs none of those commands. If any check fails, the output directory
-   stays empty.
-5. **Publish** (a person runs `PUBLISH.md`):
-   - commit `logos-repo.json`;
-   - enable `catalog/rebuild-index.workflow.yml` as
-     `.github/workflows/rebuild-index.yml`, after pinning its reusable
-     workflow to a reviewed commit;
-   - create the two releases;
-   - rebuild the index.
-6. **Check a fresh install:**
-   1. Create a new Basecamp profile.
-   2. Add the raw URL of `logos-repo.json` as a repository.
-   3. Trust "Field Wallet Release" and install Field Wallet.
-   4. Run the release checklist for the version being published.
+   Refuse a filtered or failed Linux variant even if the workflow appears
+   successful. Verify complete matching manifests in sets A/B; the publish
+   build must match again.
+3. Verify the exact unsigned package contents and applicable notices; sign the reviewed set offline with the existing release identity. Record the signed set using the catalog's prescribed handoff.
+4. Only after the publication gates and maintainer approval, run the catalog's protected `publish` mode. It verifies the signed set against the rebuilt packages and updates the index through the official action.
+5. Complete [publisher identity and LNS attestations](PUBLISHER_IDENTITY.md) against the exact signed packages and published catalog.
+6. Check catalog completeness (four exact signed releases, their sidecars and fresh index); require both variants in each actual package and sidecar `builtVariants`, not just `missingVariants`. Verify fresh ordinary Basecamp installations of the four modules on macOS arm64 and Linux amd64. Do not confuse local installation from LGX files with a published catalog release.
 
-**Open before step 5:** `trustedSigners` uses the entry shape the signing
-job already enforces (`{ "name": "Field Wallet Release", "did": … }`). The
-earlier candidate template listed the bare DID string instead. Confirm the
-shape against the official Logos catalog's `logos-repo.json` before
-publishing; if Basecamp reads a different shape, change the template, the
-signing job's check and `prepare-catalog.sh` together.
+The Field source repository's local package build and release-candidate checks remain useful for development and acceptance, not as an alternate publication route. No manual GitHub release assembly is required.
 
-Once `logos-repo.json` lists the DID, the signing job refuses to sign if
-`FIELD_RELEASE_DID` differs from it ([RELEASE_SIGNING.md](RELEASE_SIGNING.md#3-catalog-later-p13)).
+## Licensing
 
-The offline checks for this page run without Nix, a key or a network:
-`bash scripts/release/tests/test_prepare_catalog.sh` and
-`bash scripts/release/tests/test_build_packages.sh`.
+[THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md) is the single license inventory. The catalog references it at the released source revision. Re-check the inventory and included notices against the exact final artifacts before signing; unresolved licensing questions remain explicitly documented and are not cleared by a build or signature.

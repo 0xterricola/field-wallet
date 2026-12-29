@@ -1,0 +1,15 @@
+timeout 60000
+step Automatic shield unsigned review
+scrollto sendAmountField
+set sendAmountField 0.00001
+scrollto sendPrepareButton
+expect sendPrepareButton :: this.enabled === true
+click sendPrepareButton
+expectvisible sendConfirmSummary
+expect sendConfirmSummary :: this.text.includes("Fee buffer · 10%") && this.text.includes("Enforceable maximum fee")
+step Cancel shield without submission
+click sendCancelRequestButton
+expectvisible cancelPendingDialog
+click confirmPendingCancellation
+expectgone sendDialog
+expect draftsButton :: this.pending === false

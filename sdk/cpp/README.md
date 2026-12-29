@@ -1,6 +1,6 @@
 # Field Provider SDK for C++
 
-Experimental, header-only C++20 client for native Logos module calls to Field.
+Header-only C++20 client for native Logos module calls to Field.
 It decodes responses strictly and never holds keys, signs, submits, retries an
 ambiguous proposal, or grants itself permission. Install with CMake's
 `Field::Provider` target; `nlohmann_json` 3.11 or newer is required.
@@ -23,8 +23,10 @@ zone-bound connection (least-privilege scopes, below) and its status,
 authorized account discovery and balances, native transfer proposals, generic
 public program proposals with pending-request recovery, and read-only request
 status. It names no application: an app owns its own instruction encoding
-(the Testimonial and poll-vote examples each do), and Field derives what a
-call does only through an explicit review adapter bound to a verified program.
+(the Testimonial and poll-vote examples each do). Field decodes a program call
+only with that program's registered IDL: the app may attach the IDL bytes, and
+Field keeps them only if they hash to the IDL reference of the program's fresh
+LEZ Program Registry entry. A decoded call is still only a proposal until the user approves it in Field.
 It has no disconnect, public actor reads or source verification, because Field
 does not offer those to apps; source review happens in Field's own approval
 view. Two checks hold the SDK to Field's real interface: `test_field_interface`
@@ -42,7 +44,8 @@ Field.
 | `getAccounts` | `provider_get_accounts` | Returns only the accounts Field granted to this app in the verified zone. |
 | `getBalance` | `provider_get_balance` | Read-only, for a granted account. |
 | `requestTransfer` | `provider_propose_public_transfer`, `provider_propose_public_to_private_transfer`, `provider_propose_private_to_private_transfer`, `provider_propose_private_to_public_transfer`, `provider_propose_foreign_private_transfer` | Queues a proposal bound to the app, wallet, account and the zone the app names (`NativeTransferIntent::zoneId`, which must be the wallet's verified zone), for any supported native route ([Native routes](#native-routes)). The user opens it in Field with **Review in Send**; Field adopts the exact proposal into a wallet Send, the user reviews the route's fee and approves; Field signs and submits. The app never signs or executes. |
-| `requestProgramCall` | `provider_propose_program_call` | Queues an app-encoded public program call (`ProgramIntent`: account, zone, program ID, instruction hex up to 2048 bytes) for review. Review only: execution is unavailable on official Core 0.8.1 (see below). |
+| `requestProgramCall` | `provider_propose_program_call` | Queues an app-encoded public program call (`ProgramIntent`: account, zone, program ID, instruction hex up to 2048 bytes) for review. After the user's explicit approval in Field, a supported call executes through Field's adapter over the unchanged official LEZ 0.4.1 WalletCore APIs (see Execution boundary); the standalone Core 0.8.1 generic interface is not used. |
+| `attachProgramIdl` | `provider_attach_program_idl` | Attaches the program's registered IDL (its exact canonical bytes, up to 120 KiB) to this app's pending program-call review. Field reads the program's registry entry and keeps the bytes only when the entry is fresh and their SHA-256 and size equal its IDL reference (`registry_not_fresh`, `program_idl_mismatch` otherwise). Idempotent; never an approval. The review then shows the decoded fields beside the exact bytes. |
 | `getPendingProgramCall` | `provider_get_my_pending_program_call` | Recovers this app's pending program-call request ID after a restart. |
 | `getTransactionStatus` | `provider_get_transaction_status` | Read-only. For an adopted transfer it follows the wallet Send: `InWalletReview`, `Executing`, `Submitted` (a hash is known; not inclusion), `Included` (seen on chain; not proof of successful execution), `Rejected`, `ExecutionFailed`, `Indeterminate` (unknown; never resent), with the transaction hash when known. |
 | `requestCapability` | `provider_request_capability` | Retired. Field always answers `connection_required`; use `requestConnection`. |
@@ -61,14 +64,14 @@ A proposal acknowledgment means queued. A missing or ambiguous proposal
 response is reported as an unknown outcome and must not cause an automatic
 retry; recover with `getPendingProgramCall` or `getTransactionStatus`.
 
-The SDK and example tests run without a live Field module. They are not
-evidence of a live Basecamp connection. The steps a user follows are in
+The SDK and example tests run without a live Field module (mock transport).
+They are not evidence of a live Basecamp connection or of on-chain execution. The steps a user follows are in
 [docs/GETTING_STARTED.md](../../docs/GETTING_STARTED.md).
 
-The separate [Testimonial example](examples/testimonial-demo/README.md) writes
-text in its own app, encodes the Testimonial v1 instruction itself
-(`testimonial_encoding.hpp`) and asks Field to review it as a generic program
-call. [examples/poll-vote](examples/poll-vote/poll_vote_flow.hpp) is a second,
+The separate [Testimonial app](examples/testimonial-demo/README.md) writes
+text in its own app, encodes the Testimonial V2 instruction itself
+(`testimonial_encoding.hpp`), asks Field to review it as a generic program
+call and attaches the program's registered IDL (`testimonial_idl.hpp`). [examples/poll-vote](examples/poll-vote/poll_vote_flow.hpp) is a second,
 unrelated consumer of the same API.
 
 ## Connection scopes
@@ -141,11 +144,114 @@ still holds its grants for the accounts involved in the same wallet and zone
 (Field checks again just before submitting). An equivalent transfer that is
 executing, submitted with an unknown outcome or quarantined blocks adoption.
 
-Program calls stay review-only. The stock official Core 0.8.1 generic adapter
-does not preserve the explicit actor authorization these programs need. A
-local fixture proved the path with the exact upstream correction `c4a403de`
-over pinned LEZ `3478211`; this branch does not change Field's Core or LEZ
-dependency pins. Token writes stay closed for the same class of reason.
+Program calls execute only after explicit user approval in Field, and only
+through Field's adapter over the unchanged official LEZ 0.4.1 WalletCore APIs. The stock
+official Core 0.8.1 generic interface does not preserve the explicit actor
+authorization these programs need (`c4a403de` is not in 0.8.1), so Field does
+not use it for this path and does not change its Core or LEZ dependency pins.
+Supported calls are constrained to one owned public signer, an immutable
+registered program, a fresh registry entry with matching IDL, unsigned
+simulation and an approved fee maximum; mutable/unregistered programs and
+unsupported actor shapes cannot execute. Live Testimonial publication through
+this path passed in guarded acceptance and ordinary packages on 2026-12-29, including the signed compact review UI and verified app readback.
+Typed token proposals use `requestPublicTokenInitialization`, `requestPublicTokenTransfer`, `requestPublicTokenTransferToOwnedPrivate`, `requestPrivateTokenTransferToPublic` and `requestPrivateTokenTransferToOwnedPrivate`. These queue requests only; the wallet validates permissions, trust, fees and explicit approval before any execution. Private initialization is wallet-only. The [token trust policy](../../docs/TOKENS.md) and final ordinary-package live acceptance apply.
 
-Transaction inclusion is not proof of successful execution or the on-chain
-effect. The examples' status text preserves this distinction.
+Transaction inclusion alone is not proof of successful execution or the
+on-chain effect. Field's adapter supports verified execution receipts and
+actual receipt gas when available, and the signed UI displays Gas used,
+Estimated gas and Gas limit separately; fresh Testimonial receipt and exact fee reconciliation passed live. Final gas-display smoke remains separate. The examples' status text preserves this distinction.
+
+### Public direct and associated token holdings
+
+A public account can hold the same fungible token directly **and** through an
+associated token holding. These are separate on-chain holdings, not two names
+for one balance. The existing `PublicToken`, `getPublicTokenBalance`,
+`requestPublicTokenInitialization` and `requestPublicTokenTransfer` APIs still
+refer to the direct holding.
+
+For the canonical LEZ Testnet token program, use `getPublicTokenHoldings(asset)`
+to read both holding identities and their separately verified raw balances.
+Each entry reports its `kind`, `holdingAccountId` and `status`:
+`initialized`, `not_initialized`, `unable_to_verify` or `conflicting_token`.
+Only `initialized` includes `rawUnits`; a missing balance is not zero.
+`associatedProgramVerified` states whether Field verified the pinned associated
+program deployment. Discovery uses the public owner's existing balance-read grant.
+
+To create an associated holding or propose a transfer:
+
+```cpp
+// asset is the selected, authorized public owner's PublicToken.
+auto holdings = client.getPublicTokenHoldings(asset);
+auto init = client.requestAssociatedTokenInitialization(asset);
+auto transfer = client.requestPublicTokenHoldingTransfer(
+    asset, PublicTokenHoldingKind::Associated,
+    PublicTokenRecipientKind::AssociatedOwner, recipientPublicAccountId, "100");
+```
+
+Choose the source holding explicitly (`Direct` or `Associated`). Choose the
+recipient semantics explicitly: `DirectOwner` targets a public account's direct
+holding, `AssociatedOwner` derives the recipient's associated holding from the
+public account and selected definition, and `RawHolding` targets an exact
+already-initialized public holding ID without derivation. Never pass an
+associated holding ID as an owner for `AssociatedOwner`, which would derive a
+different address. The wallet independently verifies ordinary public owner
+authority before any owner-derived transfer. If authority is not verified,
+use the receiver’s actual initialized holding ID with `RawHolding`. Transfer
+quantities are positive exact integer base units.
+
+The app proposes from the authorized public **owner**, not the associated
+holding (a PDA, not a wallet signer). Initialization and transfer require the
+existing public program proposal grant and wallet review; the wallet chooses
+and displays the fee, independently validates both program deployments and
+actor states and requires fresh, explicit approval before a single submission.
+The app acquires no new ability to sign, spend, execute, or override fees, and a
+successful proposal only means the request was queued. Existing private-token
+APIs and their separate permission checks are unchanged: an already initialized
+raw public holding can be the public recipient of a private-source proposal.
+To propose a transfer from an associated public holding to a genuinely
+private direct holding, use `requestAssociatedTokenTransferToOwnedPrivate`
+with the explicitly authorized private recipient, or
+`requestAssociatedTokenTransferToForeignPrivate` with the token-specific
+receive request. Both queue only, using the public owner's proposal grant,
+never a PDA signer. Private-source transfers may target an exact initialized
+public associated holding through the existing private-to-public proposal.
+No automatic migration, public fallback for private assets, or recipient
+claim permission is granted. Public-source transfer messages disclose the
+recipient and amount; the recipient private balance is still private. The
+foreign-private recipient separately reviews and claims the pending delivery.
+
+Both the canonical token and associated programs currently use mutable
+official-testnet deployments. Field binds the reviewed image, deployed artifact
+and registry observation, and discloses upgrade risk before approval. Exact ATA
+deployed bytecode/image are verified; an independent clean rebuild from the
+published ATA source matched the exact deployed ELF hash and image. This does not prove immutable settlement, nor does the disposable
+DEV MODE acceptance establish proof-enabled official-testnet publication.
+Do not retry after an unknown proposal or transaction outcome; use request
+status and verified receipt evidence.
+
+### External private fungible-token proposals (runtime-dependent)
+
+The typed `requestPublicTokenTransferToForeignPrivate` and
+`requestPrivateTokenTransferToForeignPrivate` methods queue exactly one
+proposal for Field's wallet-owned review. They require the exact canonical
+fungible-token program on official LEZ Testnet and a token-specific
+`field-token-receive:v1:` receive request (2018 ASCII characters), not a
+regular private address or generic private receive keys. The SDK checks
+envelope syntax and exact raw integer amount; the wallet verifies the full
+request, scope, source permission, recipient initialization evidence, and
+current program. Neither method signs, submits, or claims a payment.
+No permission to sign, access foreign holdings, or claim Inbox receipts
+is granted. The private-source proposal requires a separately authorized
+private source. The public-source proposal requires the authorized public
+program source. Permission is scoped by wallet, application, zone and source; each
+proposal binds its exact program and definition. Runtime availability must be determined by Field;
+a successful SDK API build, or queued request, is not evidence of execution.
+
+The receive request links the recipient's private holding to its historical
+initialization transaction and public fee payer. It does not attest current
+private state. Public-source delivery publishes a clear message, whereas
+private-source delivery is encrypted. The recipient must separately review
+and claim with a public native-fee payer in Field. If a holding changes or
+the program is upgraded, funds may remain unclaimable without an automatic
+refund. The wallet presents these risks and binds acceptance to the specific
+review before submission. Do not retry an unknown proposal outcome.

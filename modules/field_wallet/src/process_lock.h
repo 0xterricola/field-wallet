@@ -19,6 +19,7 @@
 
 #include <fcntl.h>
 #include <sys/file.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 namespace field {
@@ -38,6 +39,12 @@ public:
         const int fd = ::open(path.c_str(), O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
         if (fd < 0)
             return false;
+        struct stat st{};
+        if (::fstat(fd,&st)||!S_ISREG(st.st_mode)||st.st_uid!=::geteuid()||
+            (st.st_mode&0077)||st.st_nlink!=1) {
+            ::close(fd);
+            return false;
+        }
         if (::flock(fd, LOCK_EX | LOCK_NB) != 0) {
             ::close(fd);
             return false;

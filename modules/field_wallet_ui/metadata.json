@@ -5,7 +5,7 @@
   "type": "ui_qml",
   "category": "wallet",
   "description": "Field Wallet interface for Logos Execution Zone accounts, assets, permissions, and transaction approvals",
-  "author": "0xterricola",
+  "author": "lns:terricola",
   "main": "field_wallet_ui_plugin",
   "view": "qml/FieldWalletView.qml",
   "dependencies": [

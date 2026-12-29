@@ -1,0 +1,103 @@
+# Run only on verified disposable devnet, with separate non-release Core.
+# Placeholders are replaced by validated 64-hex fixture zone and account IDs.
+timeout 45000
+step Native app requests account-scoped public access
+click sidebar.app.native_routes_probe_ui
+scrollto probeZone
+set probeZone @ZONE@
+scrollto probeConnect
+click probeConnect
+click sidebar.app.field_wallet_ui
+wait 1600
+expectvisible activeWalletSelector
+click activeWalletSelector
+expectvisible connectedAppsButton
+click connectedAppsButton
+expectvisible reviewConnectionRequestButton
+click reviewConnectionRequestButton
+expect approveConnectionButton :: this.enabled === false
+scrollto connectionAccountEligibilityNote
+expect connectionAccountEligibilityNote :: this.text.indexOf("Only public") === 0
+scrollto chooseConnectionAccountButton
+expect chooseConnectionAccountButton :: this.text.indexOf("@SENDER_SHORT@") >= 0
+click chooseConnectionAccountButton
+expect approveConnectionButton :: this.enabled === true
+click approveConnectionButton
+clicktext Done
+step Private access is separate consent
+click sidebar.app.native_routes_probe_ui
+scrollto probeRefresh
+click probeRefresh
+scrollto probeState
+expect probeState :: this.text.indexOf("public accounts: @SENDER@") >= 0
+expect probeState :: this.text.indexOf("private accounts: \n") >= 0
+scrollto probePrivate
+click probePrivate
+click sidebar.app.field_wallet_ui
+wait 1600
+expectvisible activeWalletSelector
+click activeWalletSelector
+expectvisible connectedAppsButton
+click connectedAppsButton
+expectvisible reviewConnectionRequestButton
+click reviewConnectionRequestButton
+expect approveConnectionButton :: this.enabled === false
+scrollto privateAccessDisclosure
+expectvisible privateAccessDisclosure
+scrollto connectionAccountEligibilityNote
+expect connectionAccountEligibilityNote :: this.text.indexOf("Only private") === 0
+scrollto chooseConnectionAccountButton
+expect chooseConnectionAccountButton@1 :: this.text.indexOf("@PRIVATE_SHORT@") >= 0
+click chooseConnectionAccountButton@1
+expect approveConnectionButton :: this.enabled === true
+click approveConnectionButton
+clicktext Done
+step Propose a public transfer for review (no send)
+click sidebar.app.native_routes_probe_ui
+scrollto probeRefresh
+click probeRefresh
+scrollto probeState
+expect probeState :: this.text.indexOf("private accounts: @PRIVATE@") >= 0 && this.text.indexOf("last request: —") >= 0
+scrollto probeRoute
+expect probeRoute :: this.currentIndex === 0
+scrollto probeSender
+set probeSender @SENDER@
+scrollto probeRecipient
+set probeRecipient @RECIPIENT@
+scrollto probeAmount
+set probeAmount 10000
+scrollto probePropose
+click probePropose
+click sidebar.app.field_wallet_ui
+expect pendingProviderApprovalButton :: this.pending === true
+click pendingProviderApprovalButton
+expectvisible emptyRequestsReview
+click emptyRequestsReview
+expectvisible providerApprovalDialog
+scrollto approvalReviewInSendButton
+expect approvalReviewInSendButton :: this.enabled === true
+click approvalReviewInSendButton
+scrollto sendAdoptedFromApp
+expect sendAdoptedFromApp :: this.text.indexOf("native_routes_probe") >= 0
+scrollto sendRecipientField
+expect sendRecipientField :: this.readOnly === true && this.text === "@RECIPIENT_B58@"
+scrollto sendAmountField
+expect sendAmountField :: this.readOnly === true && this.text === "0.00001"
+scrollto sendPrepareButton
+expect sendPrepareButton :: this.enabled === true
+click sendPrepareButton
+expectvisible sendCancelRequestButton
+step Save a draft and cancel
+expect sendCloseButton :: this.text === "Save for later"
+click sendCloseButton
+expect draftsButton :: this.pending === true
+click draftsButton
+expectvisible draftCard
+expect draftOrigin :: this.text.indexOf("native_routes_probe") >= 0
+expect draftDestination :: this.text.indexOf("@RECIPIENT_SHORT@") >= 0
+expect draftAmount :: this.text === "0.00001 TestToken"
+scrollto cancelPendingButton
+click cancelPendingButton
+expectvisible cancelPendingDialog
+click confirmPendingCancellation
+expectgone cancelPendingDialog

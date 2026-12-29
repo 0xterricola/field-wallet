@@ -6,8 +6,8 @@
 # 1. ci/linux-sequencer-e2e.sh build BUILD_DIR: official LEZ at 3478211 (standalone sequencer and
 #    wallet CLI in that commit's own core environment) and the checksum-pinned r0vm 3.1.0 the
 #    sequencer runs programs in.
-# 2. field_wallet_ui#cli-devnet-all-routes for x86_64-linux (official lez_core 6f12c25; marker
-#    share/FIELD_WALLET_DEVNET_ALL_ROUTES).
+# 2. Reuse the devnet-all-routes CLI built and smoke-tested by step 1 (official lez_core
+#    6f12c25; marker share/FIELD_WALLET_DEVNET_ALL_ROUTES).
 # 3. scripts/e2e/field-devnet-all-routes.py in LEZ's core environment, with RISC0_SERVER_PATH set
 #    to that r0vm: R1-R7 plus the adversarial checks, on 127.0.0.1 only, RISC0_DEV_MODE.
 #
@@ -29,17 +29,17 @@ mkdir -p "$OUT"; OUT="$(cd "$OUT" && pwd)"
 say "LEZ and r0vm at the pins"
 bash "$REPO/ci/linux-sequencer-e2e.sh" build "$BUILD"
 BUILD="$(cd "$BUILD" && pwd)"
+cli="$(sed -n 's/^CLI=//p' "$BUILD/inputs.env")"
 LEZ_SRC="$(sed -n 's/^LEZ_SRC=//p' "$BUILD/inputs.env")"
 R0VM_BIN="$(sed -n 's/^R0VM_BIN=//p' "$BUILD/inputs.env")"
 R0VM_SHA256="$(sed -n 's/^R0VM_SHA256=//p' "$BUILD/inputs.env")"
 [ "$(git -C "$LEZ_SRC" rev-parse HEAD)" = "$LEZ_PIN" ] || die "LEZ checkout is not the pin"
 bash "$REPO/ci/linux-sequencer-e2e.sh" check-r0vm "$R0VM_BIN" "$R0VM_SHA256" "$LEZ_SRC"
 
-say "Field CLI with the devnet-all-routes Core"
-cli="$(nix build "${NIX_FLAGS[@]}" -L --no-link --print-out-paths \
-  "path:$REPO?dir=modules/field_wallet_ui#cli-devnet-all-routes" \
-  --override-input field_wallet "path:$REPO?dir=modules/field_wallet")"
-[ -f "$cli/share/FIELD_WALLET_DEVNET_ALL_ROUTES" ] || die "devnet-all-routes marker missing"
+say "Reuse the smoke-tested Field CLI with the devnet-all-routes Core"
+[ "$(cat "$cli/share/FIELD_WALLET_LOCAL_DEVNET")" = devnet ] || die "devnet marker missing"
+[ "$(cat "$cli/share/FIELD_WALLET_DEVNET_ALL_ROUTES")" = all-routes ] || die "devnet-all-routes marker missing"
+[ -x "$cli/bin/field-wallet-cli" ] || die "devnet-all-routes CLI missing"
 
 say "R1-R7 and adversarial checks on a disposable loopback sequencer"
 rc=0

@@ -292,3 +292,35 @@ LOGOS_TEST(authorized_grants_rejects_non_dapp_caller) {
 
     LOGOS_ASSERT_TRUE(grants.empty());
 }
+
+LOGOS_TEST(owned_private_token_proposal_requires_two_current_separate_account_grants)
+{
+    using namespace field;
+    PermissionStore store;
+    const auto app=moduleCaller("app_a");
+    const std::string from(64,'1'),to(64,'2');
+    PermissionGrant source{"module|5:app_a|0:",from,kWalletScope,AccountKind::Public,
+        {Capability::AccountIdentityRead,Capability::PublicProgramPropose},false,kZone};
+    PermissionGrant dest{"module|5:app_a|0:",to,kWalletScope,AccountKind::Private,
+        {Capability::AccountIdentityRead,Capability::PrivateAccountAccess,Capability::TransactionPropose},false,kZone};
+    LOGOS_ASSERT_TRUE(store.put(source));
+    LOGOS_ASSERT_FALSE(authorizedOwnedPrivateTokenProposal(app,store,from,to,kWalletScope,kZone));
+    auto bad=dest;bad.capabilities.erase(Capability::PrivateAccountAccess);
+    LOGOS_ASSERT_TRUE(store.put(bad));
+    LOGOS_ASSERT_FALSE(authorizedOwnedPrivateTokenProposal(app,store,from,to,kWalletScope,kZone));
+    bad=dest;bad.capabilities.erase(Capability::TransactionPropose);
+    LOGOS_ASSERT_TRUE(store.put(bad));
+    LOGOS_ASSERT_FALSE(authorizedOwnedPrivateTokenProposal(app,store,from,to,kWalletScope,kZone));
+    LOGOS_ASSERT_TRUE(store.put(dest));
+    LOGOS_ASSERT_TRUE(authorizedOwnedPrivateTokenProposal(app,store,from,to,kWalletScope,kZone));
+    LOGOS_ASSERT_FALSE(authorizedOwnedPrivateTokenProposal(moduleCaller("app_b"),store,from,to,kWalletScope,kZone));
+    LOGOS_ASSERT_FALSE(authorizedOwnedPrivateTokenProposal(app,store,from,to,"/wallets/two/storage.json",kZone));
+    LOGOS_ASSERT_FALSE(authorizedOwnedPrivateTokenProposal(app,store,from,to,kWalletScope,kOtherZone));
+    LOGOS_ASSERT_FALSE(authorizedOwnedPrivateTokenProposal(app,store,from,std::string(64,'3'),kWalletScope,kZone));
+    LOGOS_ASSERT_FALSE(authorizedOwnedPrivateTokenProposal(app,store,to,to,kWalletScope,kZone));
+    bad=dest;bad.revoked=true;LOGOS_ASSERT_TRUE(store.put(bad));
+    LOGOS_ASSERT_FALSE(authorizedOwnedPrivateTokenProposal(app,store,from,to,kWalletScope,kZone));
+    LOGOS_ASSERT_TRUE(store.put(dest));
+    bad=source;bad.revoked=true;LOGOS_ASSERT_TRUE(store.put(bad));
+    LOGOS_ASSERT_FALSE(authorizedOwnedPrivateTokenProposal(app,store,from,to,kWalletScope,kZone));
+}

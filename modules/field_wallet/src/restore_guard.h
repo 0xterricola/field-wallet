@@ -152,6 +152,15 @@ inline bool privateSyncCurrent(bool tip_call_ok, int64_t tip,
         last_synced <= tip && tip - last_synced <= max_lag;
 }
 
+// Receive-link capture must also have scanned the actual initialization
+// block. The ordinary two-block freshness allowance alone is insufficient.
+inline bool receiveLinkPrivateSyncCurrent(bool tip_ok, int64_t tip,
+    bool cursor_ok, int64_t cursor, uint64_t minimum_block)
+{
+    return privateSyncCurrent(tip_ok,tip,cursor_ok,cursor,kPrivateSyncMaxLagBlocks)&&
+        static_cast<uint64_t>(cursor)>=minimum_block;
+}
+
 enum class RestoreState {
     None,                  // no marker: a normal wallet
     Interrupted,           // stopped before LEZ was called; no encrypted storage

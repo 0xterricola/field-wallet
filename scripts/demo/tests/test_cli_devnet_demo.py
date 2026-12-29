@@ -60,8 +60,9 @@ class DemoTests(unittest.TestCase):
         looked = {f["senderId"]: 0, f["recipientId"]: 0}
         tx = "ab" * 32
         # As the real Core shows it: the payer in Base58.
-        bounded = dict(kind="public", estimateUnavailable=True, maxCharge="20", requestId="1",
-                       payer=d.b58encode(bytes.fromhex(f["senderId"])), tip="0", limitChosenBy="user")
+        bounded = dict(kind="public", estimateUnavailable=False, maxCharge="20", requestId="1",
+                       feeAtHead="9", reserveAtHead="9", quoteZone=f["zoneId"],
+                       payer=d.b58encode(bytes.fromhex(f["senderId"])), tip="0", limitChosenBy="network_exact")
         approved_review = dict(ok=False, error="approval_required", requestId="1",
                                feeReview=bounded, amountBaseUnits="10",
                                **{"from": f["senderId"], "to": f["recipientId"]})
@@ -164,7 +165,7 @@ class DemoTests(unittest.TestCase):
         self.case_refuses(self.stub(review={"to": "cc" * 32}), "did not bind")
 
     def test_signing_preview_shape_refused_before_approve(self):
-        for revision in ({"estimateUnavailable": False}, {"feeAtHead": "9"}, {"tip": "1"},
+        for revision in ({"estimateUnavailable": True}, {"feeAtHead": "21"}, {"tip": "1"},
                          {"kind": "shielding"}, {"limitChosenBy": "core"}):
             with self.subTest(revision=revision):
                 self.case_refuses(self.stub(review={"feeReview": revision}), "did not bind")

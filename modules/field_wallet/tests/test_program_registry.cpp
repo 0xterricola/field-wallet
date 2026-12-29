@@ -2,7 +2,7 @@
 // decoder and the read-only lookup. Offline: every chain answer here is a fixture.
 #include <logos_test.h>
 
-#include "builtin_program_reference.h"
+#include "program_registry_evidence.h"
 
 #include <map>
 #include <string>
@@ -10,8 +10,8 @@
 
 namespace {
 
-// Generated with the registry's own lezreg-types at 094d1f2 (borsh::to_vec, then
-// validate::entry_fields and a decode round trip); see the patch description.
+// max_bounds, minimal and the upstream vector: generated with the registry's own lezreg-types
+// at 094d1f2 (borsh::to_vec, then validate::entry_fields and a decode round trip).
 // max_bounds_nested_options: 2400 bytes
 constexpr std::string_view kFixtureMaxBounds =
     "010003111111111111111111111111111111111111111111111111111111111111111112121212121212121212121212"
@@ -77,35 +77,40 @@ constexpr std::string_view kFixtureMinimal =
     "6e742f6d6574686f64732f67756573742f436172676f2e746f6d6c0100000078000000009433401bed159cb0b273156b"
     "0d0effdd8b33853a26c87c02439b4363ebfd498600000000000000000000000000000000000000000000000000000000"
     "00000000000000000100000000000000010000000000000001000000";
-// third_party_kind: 525 bytes
+// third_party_kind: 521 bytes. lezreg 0.2.1 `idl encode --kind state --name Entry`
+// (the registry's own lez_program_registry.v2.json): a third-party "example-mirror"
+// entry naming the Testimonial V2 program.
 constexpr std::string_view kFixtureThirdParty =
-    "0101007977543bb29c3b2fe7c6b89b4968c88b82a4e741af72cc874af47cc09ec4577931313131313131313131313131"
+    "01010057543e368ce8040ed1f93a10ab6f66e852b8cf8529e252f83d96ffe1e257d0ec31313131313131313131313131"
     "313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131"
-    "3131311200000074657374696d6f6e69616c2d6d6972726f720100000031000000000000000000000000240000000101"
+    "3131310e0000006578616d706c652d6d6972726f72010000003100000000000000000000000024000000010101010101"
     "010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101"
-    "010101010101010101010101010101010101d2040000000000000000000000010000002e012400000002020202020202"
+    "0101010101010101010101010101d2040000000000000000000000010000002e01240000000202020202020202020202"
     "020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202"
-    "02020202020202020202020202d20400000001017ae0a27f000000000000000000000000000000000000000000000000"
-    "000000010900000072302e312e39372e3005000000332e302e3506000000312e39372e30340000006578616d706c6573"
-    "2f70726f6772616d5f6465706c6f796d656e742f6d6574686f64732f67756573742f436172676f2e746f6d6c01000000"
-    "78000000009433401bed159cb0b273156b0d0effdd8b33853a26c87c02439b4363ebfd49860000000000000000000000"
-    "000000000000000000000000000000000000000000000000000100000000000000010000000000000001000000";
-// testimonial_deployer_bound: 643 bytes
+    "020202020202020202d20400000001017ae0a27f00000000000000000000000000000000000000000000000000000001"
+    "0900000072302e312e39372e3005000000332e302e3506000000312e39372e30340000006578616d706c65732f70726f"
+    "6772616d5f6465706c6f796d656e742f6d6574686f64732f67756573742f436172676f2e746f6d6c0100000078000000"
+    "009433401bed159cb0b273156b0d0effdd8b33853a26c87c02439b4363ebfd4986000000000000000000000000000000"
+    "0000000000000000000000000000000000000000000100000000000000010000000000000001000000";
+// v2_deployer_entry: 611 bytes. The Testimonial V2 deployer entry as registered on the
+// LEZ testnet (program 6styXkgQ..., revision 1; see
+// programs/testimonial-v2/deployments/lez-testnet/RECEIPT.json), encoded by lezreg 0.2.1
+// `idl encode --kind state --name Entry`. Author and registrant are a neutral fixture
+// account (32 x 0x11), not the deployer.
 constexpr std::string_view kFixtureBaseline =
-    "0100027977543bb29c3b2fe7c6b89b4968c88b82a4e741af72cc874af47cc09ec4577941414141414141414141414141"
-    "414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141"
-    "414141110000006669656c642d74657374696d6f6e69616c05000000312e302e30050000004669656c64170000004669"
-    "656c642054657374696d6f6e69616c206775657374020000000b00000074657374696d6f6e69616c050000006669656c"
-    "642400000003030303030303030303030303030303030303030303030303030303030303030303030303030303030303"
-    "03030303030303030303030303030303030303030303030303d204000001260000000404040404040404040404040404"
-    "0404040404040404040404040404040404040404040404042b00000068747470733a2f2f6769746875622e636f6d2f30"
-    "787465727269636f6c612f6669656c642d77616c6c6574140000007b80f2221ece5da50c967c4c1250d5bd23e4bb3214"
-    "00000070726f6772616d732f74657374696d6f6e69616c0001017ae0a27f000000000000000000000000000000000000"
-    "000000000000000000010900000072302e312e39372e3005000000332e302e3506000000312e39372e30340000006578"
-    "616d706c65732f70726f6772616d5f6465706c6f796d656e742f6d6574686f64732f67756573742f436172676f2e746f"
-    "6d6c110000006669656c645f74657374696d6f6e69616c000000009433401bed159cb0b273156b0d0effdd8b33853a26"
-    "c87c02439b4363ebfd498600000000f33b1a7b43aeeb6bb4d6c79adcf2decb79d0e4204d42ca8c5e23c0c2cdff40e900"
-    "8412459b010000008412459b01000001000000";
+    "01000257543e368ce8040ed1f93a10ab6f66e852b8cf8529e252f83d96ffe1e257d0ec11111111111111111111111111"
+    "111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111"
+    "111111110000006669656c645f74657374696d6f6e69616c05000000322e302e300b00000030787465727269636f6c61"
+    "3c0000004669656c642057616c6c6574204c502d3030323120696d6d757461626c652074657374696d6f6e69616c2072"
+    "65666572656e63652070726f6772616d020000000b00000074657374696d6f6e69616c0600000077616c6c6574260000"
+    "0001819a0312209a32b9b194677fe5bb36d7d4f2e2badf65452f653654e36aef5e8a28d1e8093e5900a0d8d26da5fa0d"
+    "f757cbcef70489dc273fe8e70de3fed5236d2ab8d271eb28030000002b00000068747470733a2f2f6769746875622e63"
+    "6f6d2f30787465727269636f6c612f6669656c642d77616c6c65741400000055c1042514e3f89b76aebdd8a760368fd2"
+    "4259d31700000070726f6772616d732f74657374696d6f6e69616c2d76320001017ae0a27fa72b10fb5c1066005bd949"
+    "ae43dc4ead8a284f2d6572b99c82ab44680900000072302e312e39372e3005000000332e302e3706000000312e39372e"
+    "300a000000436172676f2e746f6d6c140000006669656c645f74657374696d6f6e69616c5f7632000000007b17071623"
+    "5b00142aa488d852ca987d1aa23f00016b6b9b4bb488c403c9a5750000000031d20c271b8328c6b22b59932c7ef2a1e1"
+    "157e273a71d834e8764b0e2a2ad6c5dcd21fa5a2010000dcd21fa5a201000001000000";
 // sdk/js/vectors.json "entry": a decode-only upstream vector whose name "token-é"
 // breaks the registry's own write rule, so a strict schema-1 reader refuses it.
 constexpr std::string_view kUpstreamDecodeOnlyVector =
@@ -152,41 +157,43 @@ struct Writer {
 
 struct Content {
     std::vector<std::uint8_t> cid;
-    std::uint8_t sha = 0;
+    std::uint8_t sha = 0;          // 32 copies, unless sha_hex is set
     std::uint32_t size = 0;
     std::optional<std::vector<std::uint8_t>> hint;
     std::uint8_t hint_tag = 1; // written when hint is set
+    std::string sha_hex;
 };
 
 struct Fields {
     std::uint8_t schema = 1, kind = 0, flags = 2;
-    std::string program = std::string(field::kTestimonialTestnetV1.program);
+    std::string program = std::string("57543e368ce8040ed1f93a10ab6f66e852b8cf8529e252f83d96ffe1e257d0ec");
     std::string author = std::string(64, '0');
-    std::string name = "field-testimonial", version = "1.0.0", label = "Field",
-        description = "Field Testimonial guest";
-    std::vector<std::string> tags{"testimonial", "field"};
-    Content idl{std::vector<std::uint8_t>(36, 3), 3, 1234, std::vector<std::uint8_t>(38, 4)};
+    std::string name = "field_testimonial", version = "2.0.0", label = "0xterricola",
+        description = "Field Wallet LP-0021 immutable testimonial reference program";
+    std::vector<std::string> tags{"testimonial", "wallet"};
+    Content idl{bytesOf("01819a0312209a32b9b194677fe5bb36d7d4f2e2badf65452f653654e36aef5e8a28d1e8093e"),
+        0, 808, std::nullopt, 1, "5900a0d8d26da5fa0df757cbcef70489dc273fe8e70de3fed5236d2ab8d271eb"};
     std::string repo = "https://github.com/0xterricola/field-wallet";
-    std::vector<std::uint8_t> commit = bytesOf("7b80f2221ece5da50c967c4c1250d5bd23e4bb32");
-    std::string root = "programs/testimonial";
+    std::vector<std::uint8_t> commit = bytesOf("55c1042514e3f89b76aebdd8a760368fd24259d3");
+    std::string root = "programs/testimonial-v2";
     std::optional<Content> archive;
     std::uint8_t archive_tag = 1;
     std::uint8_t build_schema = 1, builder = 1;
-    std::string digest = "7ae0a27f00000000000000000000000000000000000000000000000000000001";
-    std::string tag = "r0.1.97.0", risc0 = "3.0.5", host = "1.97.0",
-        manifest = "examples/program_deployment/methods/guest/Cargo.toml", binary = "field_testimonial";
+    std::string digest = "7ae0a27fa72b10fb5c1066005bd949ae43dc4ead8a284f2d6572b99c82ab4468";
+    std::string tag = "r0.1.97.0", risc0 = "3.0.7", host = "1.97.0",
+        manifest = "Cargo.toml", binary = "field_testimonial_v2";
     std::vector<std::string> features;
-    std::string lock = "9433401bed159cb0b273156b0d0effdd8b33853a26c87c02439b4363ebfd4986";
+    std::string lock = "7b170716235b00142aa488d852ca987d1aa23f00016b6b9b4bb488c403c9a575";
     std::vector<std::pair<std::string, std::string>> env;
-    std::string image = std::string(field::kTestimonialTestnetV1.image);
-    std::uint64_t registered = 1766390400000ull, updated = 1766390400000ull;
+    std::string image = std::string("31d20c271b8328c6b22b59932c7ef2a1e1157e273a71d834e8764b0e2a2ad6c5");
+    std::uint64_t registered = 1798066655964ull, updated = 1798066655964ull;
     std::uint32_t revision = 1;
 };
 
 void content(Writer& w, const Content& c)
 {
     w.vec(c.cid);
-    w.raw(std::vector<std::uint8_t>(32, c.sha));
+    if (c.sha_hex.empty()) w.raw(std::vector<std::uint8_t>(32, c.sha)); else w.id(c.sha_hex);
     w.u32(c.size);
     if (c.hint) { w.u8(c.hint_tag); w.vec(*c.hint); } else w.u8(0);
 }
@@ -196,8 +203,8 @@ std::vector<std::uint8_t> encode(const Fields& f)
     Writer w;
     w.u8(f.schema); w.u8(f.kind); w.u8(f.flags);
     w.id(f.program);
-    w.raw(std::vector<std::uint8_t>(32, 0x41)); // author
-    w.raw(std::vector<std::uint8_t>(32, 0x41)); // registrant
+    w.raw(std::vector<std::uint8_t>(32, 0x11)); // author (neutral fixture account)
+    w.raw(std::vector<std::uint8_t>(32, 0x11)); // registrant
     w.str(f.name); w.str(f.version); w.str(f.label); w.str(f.description);
     w.u32(std::uint32_t(f.tags.size()));
     for (const auto& t : f.tags) w.str(t);
@@ -220,8 +227,8 @@ field::RegistryDecodeError errorOf(Fields f) { return decodeError(encode(f)); }
 // --- chain fixtures ---------------------------------------------------------
 
 const auto& kPin = field::kLezProgramRegistryTestnet;
-const std::string kProgram(field::kTestimonialTestnetV1.program);
-const std::string kZone(field::kTestimonialTestnetV1.zone);
+const std::string kProgram("57543e368ce8040ed1f93a10ab6f66e852b8cf8529e252f83d96ffe1e257d0ec");
+const std::string kZone(field::kLezProgramRegistryTestnet.zone);
 
 std::string header(std::string_view image, bool immutable = true)
 {
@@ -277,7 +284,7 @@ field::ProgramRegistryLookup lookup(Chain& chain, bool* context = nullptr)
         [&](std::string_view a) { return chain(a); }, [&] { return *ctx; });
 }
 
-std::string targetWith(std::string_view entry_hex, std::string_view live_image = field::kTestimonialTestnetV1.image)
+std::string targetWith(std::string_view entry_hex, std::string_view live_image = "31d20c271b8328c6b22b59932c7ef2a1e1157e273a71d834e8764b0e2a2ad6c5")
 {
     return account({{std::string(kPin.loader), header(live_image)},
         {std::string(kPin.program), std::string(entry_hex)}});
@@ -306,17 +313,20 @@ LOGOS_TEST(registry_fixtures_decode_with_exact_fields_and_the_2400_byte_bound)
     LOGOS_ASSERT_EQ(e.kind, 0);
     LOGOS_ASSERT_EQ(e.flags, 2);
     LOGOS_ASSERT_EQ(e.program, kProgram);
-    LOGOS_ASSERT_EQ(e.name, std::string("field-testimonial"));
+    LOGOS_ASSERT_EQ(e.name, std::string("field_testimonial"));
+    LOGOS_ASSERT_EQ(e.version, std::string("2.0.0"));
+    LOGOS_ASSERT_EQ(e.idl.sha256, std::string("5900a0d8d26da5fa0df757cbcef70489dc273fe8e70de3fed5236d2ab8d271eb"));
+    LOGOS_ASSERT_EQ(e.idl.size, 808u);
     LOGOS_ASSERT_EQ(e.source.repo, std::string("https://github.com/0xterricola/field-wallet"));
-    LOGOS_ASSERT_EQ(e.source.commit, std::string("7b80f2221ece5da50c967c4c1250d5bd23e4bb32"));
-    LOGOS_ASSERT_EQ(e.source.docker_root, std::string("programs/testimonial"));
+    LOGOS_ASSERT_EQ(e.source.commit, std::string("55c1042514e3f89b76aebdd8a760368fd24259d3"));
+    LOGOS_ASSERT_EQ(e.source.docker_root, std::string("programs/testimonial-v2"));
     LOGOS_ASSERT_TRUE(!e.source.archive.has_value());
-    LOGOS_ASSERT_EQ(e.build.binary, std::string("field_testimonial"));
+    LOGOS_ASSERT_EQ(e.build.binary, std::string("field_testimonial_v2"));
     LOGOS_ASSERT_EQ(e.build.lock_sha256,
-        std::string("9433401bed159cb0b273156b0d0effdd8b33853a26c87c02439b4363ebfd4986"));
-    LOGOS_ASSERT_EQ(e.image_id, std::string(field::kTestimonialTestnetV1.image));
+        std::string("7b170716235b00142aa488d852ca987d1aa23f00016b6b9b4bb488c403c9a575"));
+    LOGOS_ASSERT_EQ(e.image_id, std::string("31d20c271b8328c6b22b59932c7ef2a1e1157e273a71d834e8764b0e2a2ad6c5"));
     LOGOS_ASSERT_EQ(e.revision, 1u);
-    LOGOS_ASSERT_TRUE(e.idl.peer_hint_hex.has_value());
+    LOGOS_ASSERT_TRUE(!e.idl.peer_hint_hex.has_value());
 
     const auto m = *field::decodeRegistryEntryV1(bytesOf(kFixtureMaxBounds)).entry;
     LOGOS_ASSERT_TRUE(m.source.archive && m.source.archive->peer_hint_hex); // nested Option
@@ -414,6 +424,8 @@ LOGOS_TEST(registry_decoder_requires_exact_option_tags_including_nested_options)
 {
     using E = field::RegistryDecodeError;
     Fields f;
+    f.idl.hint = std::vector<std::uint8_t>(38, 4);
+    LOGOS_ASSERT_TRUE(errorOf(f) == E::None);
     f.idl.hint_tag = 2;
     LOGOS_ASSERT_TRUE(errorOf(f) == E::BadTag);
     f = Fields{};
@@ -493,7 +505,7 @@ LOGOS_TEST(registry_lookup_reports_fresh_stale_and_not_registered)
     auto r = lookup(chain);
     ASSERT_STATUS(r, "fresh", "");
     LOGOS_ASSERT_TRUE(r.entry.has_value());
-    LOGOS_ASSERT_EQ(r.live_image, std::string(field::kTestimonialTestnetV1.image));
+    LOGOS_ASSERT_EQ(r.live_image, std::string("31d20c271b8328c6b22b59932c7ef2a1e1157e273a71d834e8764b0e2a2ad6c5"));
     // Registry, target (header and entry from that one answer), registry again.
     LOGOS_ASSERT_TRUE((chain.reads == std::vector<std::string>{
         std::string(kPin.program), kProgram, std::string(kPin.program)}));
@@ -503,13 +515,31 @@ LOGOS_TEST(registry_lookup_reports_fresh_stale_and_not_registered)
     r = lookup(chain);
     ASSERT_STATUS(r, "stale", "");
     LOGOS_ASSERT_EQ(r.live_image, other);
-    LOGOS_ASSERT_EQ(r.entry->image_id, std::string(field::kTestimonialTestnetV1.image));
+    LOGOS_ASSERT_EQ(r.entry->image_id, std::string("31d20c271b8328c6b22b59932c7ef2a1e1157e273a71d834e8764b0e2a2ad6c5"));
 
     // No registry actor, or an empty one, on the program account.
-    chain = chainWith(account({{std::string(kPin.loader), header(field::kTestimonialTestnetV1.image)}}));
+    chain = chainWith(account({{std::string(kPin.loader), header("31d20c271b8328c6b22b59932c7ef2a1e1157e273a71d834e8764b0e2a2ad6c5")}}));
     ASSERT_STATUS(lookup(chain), "not_registered", "");
     chain = chainWith(targetWith(""));
     ASSERT_STATUS(lookup(chain), "not_registered", "");
+}
+
+LOGOS_TEST(registry_image_and_registration_do_not_establish_immutability_or_source)
+{
+    auto baseline = chainWith(targetWith(kFixtureBaseline));
+    const auto live = lookup(baseline);
+    LOGOS_ASSERT_TRUE(live.immutable);
+    for (bool registered : {false, true}) {
+        auto chain = chainWith(account({{std::string(kPin.loader), header(live.live_image, false)},
+            {std::string(kPin.program), registered ? std::string(kFixtureBaseline) : ""}}));
+        const auto result = lookup(chain);
+        LOGOS_ASSERT_EQ(std::string(result.status), std::string(registered ? "fresh" : "not_registered"));
+        const auto evidence = field::programRegistryJson(kPin, result);
+        LOGOS_ASSERT_EQ(evidence.at("liveImage"), live.live_image);
+        LOGOS_ASSERT_FALSE(evidence.at("loaderImmutable").get<bool>());
+        LOGOS_ASSERT_FALSE(evidence.at("claimVerified").get<bool>());
+    }
+    LOGOS_ASSERT_TRUE(field::programRegistryJson(kPin, {}).at("loaderImmutable").is_null());
 }
 
 LOGOS_TEST(registry_lookup_distinguishes_malformed_records_from_missing_entries)
@@ -607,8 +637,8 @@ LOGOS_TEST(registry_json_keeps_claims_apart_from_verification)
     LOGOS_ASSERT_EQ(j["claim"]["sourceRepo"].get<std::string>(),
         std::string("https://github.com/0xterricola/field-wallet"));
     LOGOS_ASSERT_EQ(j["claim"]["sourceCommit"].get<std::string>(),
-        std::string("7b80f2221ece5da50c967c4c1250d5bd23e4bb32"));
-    LOGOS_ASSERT_EQ(j["claim"]["build"]["binary"].get<std::string>(), std::string("field_testimonial"));
+        std::string("55c1042514e3f89b76aebdd8a760368fd24259d3"));
+    LOGOS_ASSERT_EQ(j["claim"]["build"]["binary"].get<std::string>(), std::string("field_testimonial_v2"));
     LOGOS_ASSERT_TRUE(!j.contains("rebuild") && !j.contains("verified"));
     chain = chainWith(std::nullopt);
     const auto u = field::programRegistryJson(kPin, lookup(chain));
@@ -616,28 +646,12 @@ LOGOS_TEST(registry_json_keeps_claims_apart_from_verification)
     LOGOS_ASSERT_EQ(u["reason"].get<std::string>(), std::string("program_unavailable"));
 }
 
-// --- recorded source rebuild --------------------------------------------------
-
-LOGOS_TEST(recorded_source_rebuild_is_pinned_recorded_and_separate)
+// A registry claim never asserts an independently verified rebuild.
+LOGOS_TEST(registry_claim_does_not_attest_rebuild)
 {
-    const auto j = field::recordedSourceRebuildJson(kZone, kProgram);
-    LOGOS_ASSERT_EQ(j["status"].get<std::string>(), std::string("recorded_match"));
-    LOGOS_ASSERT_TRUE(j["localRebuild"] == false);
-    LOGOS_ASSERT_EQ(j["userElfSha256"].get<std::string>(),
-        std::string(field::kTestimonialTestnetV1.user_elf_sha256));
-    LOGOS_ASSERT_EQ(j["imageId"].get<std::string>(), std::string(field::kTestimonialTestnetV1.image));
-    LOGOS_ASSERT_EQ(j["r0bfSha256"].get<std::string>(),
-        std::string("971fb44aee0e7564fcc6c54ef01f7252b728f4b84f00e402453eebf044f17bfb"));
-    LOGOS_ASSERT_EQ(j["sourceRevision"].get<std::string>(),
-        std::string("347821138182b9daf09b5a8472ef003d959f51b2"));
-    LOGOS_ASSERT_TRUE(field::isProgramIdentityHex(j["receiptSha256"].get<std::string>(), 64));
-    // Only for the pinned program in the pinned zone.
-    LOGOS_ASSERT_EQ(field::recordedSourceRebuildJson(std::string(64, '5'), kProgram)["status"].get<std::string>(),
-        std::string("none"));
-    LOGOS_ASSERT_EQ(field::recordedSourceRebuildJson(kZone, std::string(64, '6'))["status"].get<std::string>(),
-        std::string("none"));
-    // Separate from the registry: a registry claim never carries rebuild fields.
     auto chain = chainWith(targetWith(kFixtureBaseline));
     const auto registry = field::programRegistryJson(kPin, lookup(chain));
     LOGOS_ASSERT_TRUE(!registry.contains("localRebuild") && !registry.contains("receiptSha256"));
+    LOGOS_ASSERT_TRUE(registry["claimVerified"] == false);
+    LOGOS_ASSERT_TRUE(registry["claim"]["idl"].contains("sha256"));
 }

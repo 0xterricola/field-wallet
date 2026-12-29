@@ -1,7 +1,11 @@
 # Field Wallet CLI
 
-The Apple-silicon macOS CLI is a headless host for the same Field Wallet UI
-backend. It uses the existing module credential and official LEZ Core pin.
+The Field CLI is a development/acceptance harness, not a catalog module or
+standalone consumer release. It is a headless host for the same Field Wallet UI
+backend and uses its authenticated module credential and the official LEZ
+0.4.1 ABI. It does not install a competing `lez_core` module. The ordinary
+adapter build is still release-gated; use the [explicit loopback demo](CLI_DEVNET_DEMO.md)
+for isolated development tests.
 It exposes wallet status, wallet listing, accounts, balance, public receive address, request journal and zone
 inspection plus approval-gated TestToken sends on every supported native route
 (public, shielding, private, deshielding and foreign private by receive keys).
@@ -23,8 +27,13 @@ Each command prints exactly one JSON document on stdout, so
 the module processes' own output that the host relays, go to stderr. `--help`
 prints its text on stdout.
 
-For inspection of an existing disposable wallet only, place the password in a
-regular owner-only file and use host options before the command:
+For inspection of an existing disposable wallet only, use the same Field-owned
+instance wallet root inside the dedicated session (the CLI's `wallets` output
+provides those discovered paths). A public-testnet adapter does not open an
+external legacy wallet in place. The explicit loopback fixture has its own
+observed disposable-root gate. Never point either mode at an active Basecamp
+vault. Place the password in a regular owner-only file and use host options
+before the command:
 
     ./result/bin/field-wallet-cli --session "$session" \
       --wallet-config /path/to/config.json --wallet-storage /path/to/storage.json \
@@ -59,7 +68,7 @@ Review and approval must use the same session and wallet. Keep credentials out
 of command arguments, terminal logs and shared evidence.
 
 ```text
-send --from PUBLIC_ID --to PUBLIC_ID --amount BASE_UNITS --max-fee BASE_UNITS
+send --from PUBLIC_ID --to PUBLIC_ID --amount BASE_UNITS [--fee-buffer PERCENT | --max-fee BASE_UNITS]
 approve REQUEST_ID --accept-max-charge BASE_UNITS
 poll REQUEST_ID
 ```
@@ -69,7 +78,10 @@ amounts.
 
 - `send` prepares the request and shows unsigned review terms. Exit 2 with
   `approval_required` is expected; nothing was submitted. The network fee
-  estimate is unavailable. Review the amount, payer and maximum fee.
+  quote requires two distinct admitted public accounts in the verified zone.
+  The default buffer is 10%; choose another whole percentage or an exact
+  maximum that covers the same verified reserve. Review the amount, payer,
+  network reserve and maximum fee.
 - `approve` requires the exact maximum shown at review. The CLI checks the saved
   request and its fee terms before dispatching once. A submitted transaction
   hash does not mean the transfer was included.
@@ -93,26 +105,27 @@ approve REQUEST_ID --accept-reserve BASE_UNITS      (private sender)
 | your private | your or another user's admitted public account | deshielding | `--accept-reserve` |
 | your private | `--to-keys` another user's private account | foreign private | `--accept-reserve` |
 
-- `send` without `--max-fee` runs Field's unsigned, unproven dry-run fee review
-  of the prepared request and writes a local review receipt (exit 2,
-  `approval_required`, with `approveWith`). A public sender to a public account
-  is a Public Send and needs `--max-fee` (`public_send_requires_max_fee`).
+- These routes run an unsigned, unproven dry-run fee review and write a local
+  review receipt (exit 2, `approval_required`, with `approveWith`). A public
+  sender can choose a whole-number `--fee-buffer PERCENT` (default 10%).
+  Private-funded routes show a reserve, not a maximum; no buffer applies.
 - `--to-keys FILE`: a small regular file with the recipient's PUBLIC receive
   keys, two lines (nullifier public key, then viewing public key). Incomplete
   or malformed keys are refused (`recipient_keys_invalid`) before anything is
   prepared. The result reports `recipientReceipt: pending_recipient_receive`:
   the recipient's wallet must receive the payment; submission is not receipt.
-  This CLI cannot receive private payments (official Core 0.8.1 has no
-  pending-receive call).
+  This CLI cannot receive private payments; receiving is a wallet-only
+  Inbox claim in Basecamp (see docs/PRIVATE_RECEIVE.md). The standalone
+  Core 0.8.1 wrapper has no pending-receive call; Field uses its adapter.
 - `approve` takes the flag that names what you accept: a public maximum, or a
-  private fee reserve (LEZ re-prices it at submission and refunds any surplus
-  privately; it is not a maximum). It must equal the recorded review. Approval
+  private fee reserve (LEZ re-prices it at submission and may refund surplus
+  privately; refunds are not guaranteed and the reserve is not a maximum). It must equal the recorded review. Approval
   runs a fresh dry run first; if the fee changed, nothing is sent
   (`fee_changed_review_again`) and the new terms are recorded for an explicit
   new approval. One dispatch per request: a second `approve` is refused
   (`approval_already_attempted`); an unknown outcome is never resent.
-- A private sender's state is synchronized before preparation, approval and
-  `balance` (which reports `privateStateSynced`).
+- A private sender's state must complete a verified, account- and zone-bound sync before preparation, approval and
+  `balance` (which reports `privateStateSynced`). The CLI waits within its bounded command timeout, including delayed zone verification and partial history catch-up; an incomplete, failed or stale scope does not report fresh balances or proceed to review/approval.
 
 Tokens, program calls and Testimonial are outside this CLI. Focused mock-IPC
 tests cover every route; the real Field-level lifecycle of every route on a

@@ -37,6 +37,7 @@ import argparse
 import importlib.util
 import json
 import os
+import re
 from pathlib import Path
 import signal
 import subprocess
@@ -74,6 +75,34 @@ def recipient_wallet(state):
     return w
 
 
+def verify_loopback_listeners(seq, port):
+    # Mac acceptance can require independent process/socket evidence before
+    # any fixture wallet is created. lsof uses numeric addresses and ports.
+    expected = f"127.0.0.1:{port}"
+    for _ in range(40):
+        fl.require(seq.poll() is None, "sequencer exited before listener verification")
+        scan = fl.run(["lsof", "-nP", "-a", "-p", str(seq.pid), "-i", "-FnPT"],
+                      check=False, timeout=5)
+        addresses = [line[1:] for line in scan.stdout.splitlines() if line.startswith("n")]
+        # Standalone startup can use an internal established TCP connection.
+        # Require both ends to be literal loopback. No wildcard/interface or
+        # external endpoint, and the exact RPC listener must actually listen.
+        fl.require(all(re.fullmatch(r"127\.0\.0\.1:[0-9]+(?:->127\.0\.0\.1:[0-9]+)?", address)
+                       for address in addresses),
+                   "sequencer opened a non-loopback socket; refusing fixture provisioning")
+        listeners = []
+        address = None
+        for line in scan.stdout.splitlines():
+            if line.startswith("n"):
+                address = line[1:]
+            if line == "TST=LISTEN" and address is not None:
+                listeners.append(address)
+        if expected in listeners and len(set(listeners)) >= 2:
+            return
+        time.sleep(0.25)
+    raise fl.Stop("could not verify both sequencer RPC and metrics loopback sockets")
+
+
 def provision(lez_checkout, port, field_private=0, field_extra_public=0):
     """Build LEZ at the pin, start the disposable sequencer and provision the
     Field fixture and the recipient's CLI wallet. Returns the state dict
@@ -101,8 +130,15 @@ def provision(lez_checkout, port, field_private=0, field_extra_public=0):
             "--funding-public-key", fl.FUNDING_PUBLIC_KEY, "--create-channel"], env=env)
     log = open(work / "sequencer.log", "w")
     seq = subprocess.Popen([str(seq_bin), "start", str(seq_home),
-                            "--rpc-listen-address", f"127.0.0.1:{port}"],
+                            "--rpc-listen-address", f"127.0.0.1:{port}",
+                            "--metrics-listen-address", "127.0.0.1:0"],
                            env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+    if os.environ.get("FIELD_DEVNET_VERIFY_LISTENERS") == "1":
+        try:
+            verify_loopback_listeners(seq, port)
+        except Exception:
+            os.killpg(seq.pid, signal.SIGTERM)
+            raise
     rpc = fx.loopback_rpc(port, timeout=5)
     for _ in range(150):
         try:
@@ -145,6 +181,28 @@ def provision(lez_checkout, port, field_private=0, field_extra_public=0):
             m = fl.ACCOUNT.search(made)
             fl.require(m and m.group(1).lower() == kind, f"fixture {kind} account failed")
             field_accounts[kind].append(f"{m.group(1)}/{m.group(2)}")
+
+    # This acceptance harness needs admitted public recipients. Fund each
+    # extra owned public account once using the official fixture CLI, not
+    # Field: the unsigned Field quote deliberately refuses unknown admission.
+    try:
+        for admitted in field_accounts["public"][1:]:
+            out = fl.run([str(wallet_bin), "auth-transfer", "send", "--from",
+                          field_accounts["public"][0], "--to", admitted, "--amount", "1"],
+                         env=lee_env).stdout
+            fl.require(bool(fl.TX.findall(out)), "fixture public admission returned no transaction hash")
+            for _ in range(30):
+                out = fl.run([str(wallet_bin), "account", "get", "--account-id", admitted],
+                             env=lee_env, check=False).stdout
+                match = fl.BALANCE.search(out)
+                if match and int(match.group(1)) == 1:
+                    break
+                time.sleep(1)
+            else:
+                raise fl.Stop("fixture public admission was not confirmed by exact balance")
+    except Exception:
+        os.killpg(seq.pid, signal.SIGTERM)
+        raise
 
     # Recipient: LEZ CLI wallet with the second test account and a private account.
     recipient = fl.Wallet(wallet_bin, work / "recipient", port)

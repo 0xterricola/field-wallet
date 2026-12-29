@@ -1138,7 +1138,7 @@ no hot-reload, lifecycle `disposable_validation` under the launcher, existing
 Logos data untouched).
 
 Reference release store path for `eb568bf` on Apple Silicon macOS, for
-`docs/SECOND_MACHINE_VALIDATION.md`:
+`docs/history/SECOND_MACHINE_VALIDATION.md`:
 `/nix/store/n64cldvv5c0w9kwan4vlnz2zp06ly7sr-field-wallet-testnet`.
 Later commits change it. Compare against the entry for the commit you built.
 

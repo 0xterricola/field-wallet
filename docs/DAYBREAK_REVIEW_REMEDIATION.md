@@ -212,7 +212,7 @@ until they are resolved.
   untouched). Release store path on Apple Silicon:
   `/nix/store/3cz3i07h880vz44j6ihrab4crglslmbz-field-wallet-testnet`.
 - Manual checks of the new flows (pending-backup dialog after a restart,
-  second instance refused) follow `docs/SECOND_MACHINE_VALIDATION.md`. Their
+  second instance refused) follow `docs/history/SECOND_MACHINE_VALIDATION.md`. Their
   results are recorded when reported.
 
 ## Re-review of preview-2 (interrupted): preliminary findings
@@ -914,7 +914,7 @@ Review history, all on `chore/testnet-v04-migration`:
 Development is frozen for this preview: no functional changes after
 `ce83c3e`. Release steps (zone-pin recheck, second-machine validation, PR #2
 merge and the proposed tag `field-wallet-testnet-preview-3`, each only when
-explicitly authorized) are in `docs/RELEASE_CHECKLIST_PREVIEW_3.md`.
+explicitly authorized) are in `docs/history/RELEASE_CHECKLIST_PREVIEW_3.md`.
 
 The GO covers the software-wallet preview with transaction submission
 disabled. It does not cover enabling submission: the Phase C blockers

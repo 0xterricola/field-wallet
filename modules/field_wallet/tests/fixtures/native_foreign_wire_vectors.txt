@@ -1,0 +1,6 @@
+Official LEZ 347821138182b9daf09b5a8472ef003d959f51b2, native foreign private pending credit.
+Synthetic data only; no wallet, signing or submission. Public sender is admitted, one Schnorr signer; no admission evidence. Native actor only. The proof charge is the pinned PROOF_BYTES plus the measured serialized shape.
+nonce=0: bound=522, unbound=236785
+nonce=1: bound=489, unbound=236752
+nonce=170141183460469231731687303715884105727: bound=489, unbound=236752
+Unbound proof route includes PRIVATE_VERIFY_GAS=409764; public bound route has zero execution gas.

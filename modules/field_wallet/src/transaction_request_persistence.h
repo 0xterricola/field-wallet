@@ -1,5 +1,6 @@
 #ifndef FIELD_TRANSACTION_REQUEST_PERSISTENCE_H
 #define FIELD_TRANSACTION_REQUEST_PERSISTENCE_H
+#include <set>
 
 #include "transaction_request_store.h"
 
@@ -171,16 +172,25 @@ inline std::string transactionStoreToJsonString(
 {
     nlohmann::json root;
     // v8: app-origin program calls are generic ("public_program_call_review",
-    // programZoneId / programId / programInstructionHex). v7 journals, whose
-    // only program call was the Testimonial review, are read losslessly.
+    // programZoneId / programId / programInstructionHex). Version 7 is unsupported;
+    // preserve an unrecognized journal without rewriting it.
     // v8 also records app transfer bindings: appZoneId, and the mutual
     // sourceRequestId / adoptedRequestId links (0 when absent); and the three
     // foreign send kinds with destinationViewingKey (empty unless the
     // recipient is a foreign private account).
-    root["version"] = 8;
+    // V9 is used only when a distinct owned-private token route is present.
+    // An older V8 reader refuses the journal rather than treating that route
+    // as an ordinary public program request.
+    const auto all=store.all();
+    const bool v13=std::any_of(all.begin(),all.end(),[](const auto& q){return associatedPrivateTokenRequest(q);});
+    const bool v12=v13||std::any_of(all.begin(),all.end(),[](const auto& q){return associatedTokenRequest(q);});
+    const bool v11=v12||std::any_of(all.begin(),all.end(),[](const auto& q){return receiveLinkTokenRequest(q);});
+    const bool v10=v11||std::any_of(all.begin(),all.end(),[](const auto& q){return foreignPrivateTokenRequest(q)||receiveLinkTokenRequest(q);});
+    const bool v9=v10||std::any_of(all.begin(),all.end(),[](const auto& q){return ownedPrivateTokenRequest(q);});
+    root["version"] = v13?13:(v12?12:(v11?11:(v10?10:(v9?9:8))));
     root["requests"] = nlohmann::json::array();
 
-    for (const auto& request : store.all()) {
+    for (const auto& request : all) {
         root["requests"].push_back({
             {"id", request.id},
             {"kind", transactionKindName(request.kind)},
@@ -208,10 +218,18 @@ inline std::string transactionStoreToJsonString(
             {"programZoneId", request.program_zone_id},
             {"programId", request.program_id},
             {"programInstructionHex", request.program_instruction_hex},
+            {"tokenDefinition", request.token_definition},
+            {"tokenApproval", request.token_approval
+                ? *token_review::canonicalTerms(*request.token_approval) : nlohmann::json(nullptr)},
+            {"programApproval", request.program_approval
+                ? *generic_approval::canonicalTerms(*request.program_approval)
+                : nlohmann::json(nullptr)},
+            {"programApprovalDigest", request.program_approval_digest},
             {"status",
              transactionStatusName(
                  request.status)},
             {"result", request.result},
+            {"initialFeeCheckUnverified", request.initial_fee_check_unverified},
             {"feeReview", request.fee_review.has_value()
                 ? feeReviewToJson(*request.fee_review)
                 : nlohmann::json(nullptr)},
@@ -219,6 +237,29 @@ inline std::string transactionStoreToJsonString(
                 ? userMaximumReviewToJson(*request.user_maximum_review)
                 : nlohmann::json(nullptr)},
         });
+        if(v9){
+            auto& row=root["requests"].back();
+            row["tokenRoute"]=request.token_route;
+            row["tokenPrivateRecipient"]=request.token_private_recipient;
+            row["privateTokenApproval"]=request.private_token_approval
+                ? *token_review::canonicalTerms(*request.private_token_approval):nlohmann::json(nullptr);
+            row["privateTokenPreview"]=request.private_token_preview;
+            if(v10){
+                row["tokenReceiveRequest"]=request.token_receive_request;
+                row["tokenReceiveRequestSha256"]=request.token_receive_request_sha256;
+                row["foreignTokenApproval"]=request.foreign_token_approval?
+                    *token_review::canonicalTerms(*request.foreign_token_approval):nlohmann::json(nullptr);
+                if(v11){
+                    row["tokenLinkApproval"]=request.token_link_approval?*token_review::canonicalTerms(*request.token_link_approval):nlohmann::json(nullptr);
+                    row["tokenLinkMetadata"]=request.token_link_metadata?*request.token_link_metadata:nlohmann::json(nullptr);
+                    if(v12){
+                        row["associatedTokenPayload"]=request.associated_token_payload;
+                        row["associatedTokenApproval"]=request.associated_token_approval?*token_review::canonicalTerms(*request.associated_token_approval):nlohmann::json(nullptr);
+                        if(v13)row["associatedPrivateApproval"]=request.associated_private_approval?*token_review::canonicalTerms(*request.associated_private_approval):nlohmann::json(nullptr);
+                    }
+                }
+            }
+        }
     }
 
     return root.dump();
@@ -228,11 +269,15 @@ inline std::optional<TransactionRequestStore>
 transactionStoreFromJsonString(
     const std::string& raw)
 {
-    const auto root =
-        nlohmann::json::parse(
-            raw,
-            nullptr,
-            false);
+    bool duplicate=false;
+    std::map<int,std::set<std::string>> object_keys;
+    const auto root = nlohmann::json::parse(raw,
+        [&](int depth,nlohmann::json::parse_event_t event,nlohmann::json& parsed){
+            if(event==nlohmann::json::parse_event_t::object_start)object_keys[depth+1].clear();
+            if(event==nlohmann::json::parse_event_t::key&&
+                !object_keys[depth].insert(parsed.get<std::string>()).second)duplicate=true;
+            return true;
+        },false);
 
     if (root.is_discarded() ||
         !root.is_object() ||
@@ -244,14 +289,15 @@ transactionStoreFromJsonString(
          root["version"].get<int>() != 4 &&
          root["version"].get<int>() != 5 &&
          root["version"].get<int>() != 6 &&
-         root["version"].get<int>() != 7 &&
-         root["version"].get<int>() != 8) ||
+         root["version"].get<int>() != 8 &&
+         root["version"].get<int>() != 9 && root["version"].get<int>() != 10 && root["version"].get<int>() != 11 && root["version"].get<int>() != 12 && root["version"].get<int>() != 13) ||
         !root.contains("requests") ||
         !root["requests"].is_array()) {
         return std::nullopt;
     }
 
     const int version = root["version"].get<int>();
+    if(version>=10&&duplicate)return std::nullopt;
 
     TransactionRequestStore store;
 
@@ -301,20 +347,12 @@ transactionStoreFromJsonString(
                     signed_id);
         }
 
-        // "testimonial_review" exists only in v7 journals, where it was the
-        // single app-origin program call; it is read as the generic kind.
-        // The generic name exists only from v8.
         const std::string kind_name = value["kind"].get<std::string>();
-        const auto kind = kind_name == "testimonial_review"
-            ? (version == 7 ? std::optional<TransactionRequestKind>(
-                                  TransactionRequestKind::PublicProgramCallReview)
-                            : std::nullopt)
-            : ((kind_name == "public_program_call_review" ||
+        const auto kind = ((kind_name == "public_program_call_review" ||
                 kind_name == "public_to_foreign_private_native_transfer" ||
                 kind_name == "private_to_foreign_private_native_transfer" ||
                 kind_name == "private_to_foreign_public_native_transfer") && version < 8
-                   ? std::nullopt
-                   : parseTransactionKind(kind_name));
+                   ? std::nullopt : parseTransactionKind(kind_name));
 
         const auto status =
             parseTransactionStatus(
@@ -418,26 +456,85 @@ transactionStoreFromJsonString(
         request.amount_le16_hex =
             value["amountLe16Hex"].
                 get<std::string>();
-        if (version >= 7) {
-            const bool legacy = version == 7;
-            const char* zone_key = legacy ? "testimonialZoneId" : "programZoneId";
-            const char* program_key = legacy ? "testimonialProgramId" : "programId";
-            const char* instruction_key =
-                legacy ? "testimonialInstructionHex" : "programInstructionHex";
-            for (const char* key : {zone_key, program_key, instruction_key})
-                if (!value.contains(key) || !value[key].is_string())
-                    return std::nullopt;
-            // A v8 record carries only the v8 keys, and a v7 record only v7's.
-            for (const char* key : legacy
-                     ? std::initializer_list<const char*>{"programZoneId", "programId", "programInstructionHex"}
-                     : std::initializer_list<const char*>{"testimonialZoneId", "testimonialProgramId",
-                                                          "testimonialInstructionHex"})
-                if (value.contains(key))
-                    return std::nullopt;
-            request.program_zone_id = value[zone_key].get<std::string>();
-            request.program_id = value[program_key].get<std::string>();
-            request.program_instruction_hex = value[instruction_key].get<std::string>();
+        if (version >= 8) {
+            for (const char* key : {"programZoneId", "programId", "programInstructionHex"})
+                if (!value.contains(key) || !value[key].is_string()) return std::nullopt;
+            request.program_zone_id = value["programZoneId"].get<std::string>();
+            request.program_id = value["programId"].get<std::string>();
+            request.program_instruction_hex = value["programInstructionHex"].get<std::string>();
+            if (value.contains("tokenDefinition") || value.contains("tokenApproval")) {
+                if (!value.contains("tokenDefinition") || !value["tokenDefinition"].is_string() ||
+                    !value.contains("tokenApproval")) return std::nullopt;
+                request.token_definition=value["tokenDefinition"].get<std::string>();
+                if (!value["tokenApproval"].is_null()) {
+                    request.token_approval=token_review::parseTerms(value["tokenApproval"]);
+                    if (!request.token_approval) return std::nullopt;
+                }
+            }
+            if(value.contains("programApproval")||value.contains("programApprovalDigest")) {
+                if(!value.contains("programApproval")||!value.contains("programApprovalDigest")||
+                   !value["programApprovalDigest"].is_string()) return std::nullopt;
+                request.program_approval_digest=value["programApprovalDigest"].get<std::string>();
+                if(!value["programApproval"].is_null()) {
+                    request.program_approval=generic_approval::parseTerms(value["programApproval"]);
+                    if(!request.program_approval) return std::nullopt;
+                }
+            }
         }
+        if(version>=9) {
+            for(const char* key:{"tokenRoute","tokenPrivateRecipient"})
+                if(!value.contains(key)||!value[key].is_string())return std::nullopt;
+            if(!value.contains("privateTokenApproval")||!value.contains("privateTokenPreview")||
+               !value["privateTokenPreview"].is_boolean())return std::nullopt;
+            request.token_route=value["tokenRoute"].get<std::string>();
+            request.token_private_recipient=value["tokenPrivateRecipient"].get<std::string>();
+            request.private_token_preview=value["privateTokenPreview"].get<bool>();
+            if(!value["privateTokenApproval"].is_null()){
+                request.private_token_approval=token_review::parseOwnedPrivateTerms(value["privateTokenApproval"]);
+                if(!request.private_token_approval)return std::nullopt;
+            }
+        } else {
+            for(const char* key:{"tokenRoute","tokenPrivateRecipient","privateTokenApproval","privateTokenPreview"})
+                if(value.contains(key))return std::nullopt; // never downgrade a V9 record
+        }
+        if(version>=10){
+            for(const char* key:{"tokenReceiveRequest","tokenReceiveRequestSha256"})
+                if(!value.contains(key)||!value[key].is_string())return std::nullopt;
+            if(!value.contains("foreignTokenApproval"))return std::nullopt;
+            request.token_receive_request=value["tokenReceiveRequest"].get<std::string>();
+            request.token_receive_request_sha256=value["tokenReceiveRequestSha256"].get<std::string>();
+            if(!value["foreignTokenApproval"].is_null()){
+                request.foreign_token_approval=token_review::parseForeignPrivateTerms(value["foreignTokenApproval"]);
+                if(!request.foreign_token_approval)return std::nullopt;
+            }
+        }else for(const char* key:{"tokenReceiveRequest","tokenReceiveRequestSha256","foreignTokenApproval"})
+            if(value.contains(key))return std::nullopt;
+        if(version>=11){
+            if(!value.contains("tokenLinkApproval")||!value.contains("tokenLinkMetadata"))return std::nullopt;
+            if(!value["tokenLinkApproval"].is_null()){
+                request.token_link_approval=token_review::parseReceiveLinkTerms(value["tokenLinkApproval"]);
+                if(!request.token_link_approval)return std::nullopt;
+            }
+            if(!value["tokenLinkMetadata"].is_null()){
+                if(!value["tokenLinkMetadata"].is_object())return std::nullopt;
+                request.token_link_metadata=value["tokenLinkMetadata"];
+            }
+        }else if(value.contains("tokenLinkApproval")||value.contains("tokenLinkMetadata"))return std::nullopt;
+        if(version>=12){
+            if(!value.contains("associatedTokenPayload")||!value["associatedTokenPayload"].is_string()||!value.contains("associatedTokenApproval"))return std::nullopt;
+            request.associated_token_payload=value["associatedTokenPayload"].get<std::string>();
+            if(!value["associatedTokenApproval"].is_null()){
+                request.associated_token_approval=token_review::parseAssociatedTerms(value["associatedTokenApproval"]);
+                if(!request.associated_token_approval)return std::nullopt;
+            }
+        }else if(value.contains("associatedTokenPayload")||value.contains("associatedTokenApproval"))return std::nullopt;
+        if(version>=13){
+            if(!value.contains("associatedPrivateApproval"))return std::nullopt;
+            if(!value["associatedPrivateApproval"].is_null()){
+                request.associated_private_approval=token_review::parseAssociatedPrivateTerms(value["associatedPrivateApproval"]);
+                if(!request.associated_private_approval)return std::nullopt;
+            }
+        }else if(value.contains("associatedPrivateApproval"))return std::nullopt;
         if (version >= 8) {
             if (!value.contains("appZoneId") || !value["appZoneId"].is_string() ||
                 !value.contains("sourceRequestId") ||
@@ -461,6 +558,14 @@ transactionStoreFromJsonString(
         request.result =
             value["result"].get<std::string>();
 
+        // Optional presentation-only addition to v8; old journals never
+        // infer a phase from an ambiguous raw LEZ result or absent hash.
+        if (version >= 8 && value.contains("initialFeeCheckUnverified")) {
+            if (!value["initialFeeCheckUnverified"].is_boolean())
+                return std::nullopt;
+            request.initial_fee_check_unverified =
+                value["initialFeeCheckUnverified"].get<bool>();
+        }
         if (!store.restore(request))
             return std::nullopt;
     }

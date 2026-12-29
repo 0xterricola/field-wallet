@@ -1,0 +1,20 @@
+# Run only on the known synthetic wallet, with exactly one existing Testimonial request.
+# Do not reconnect or create a duplicate request if the first modal closes.
+
+timeout 8000
+step Open the existing pending request (do not reconnect)
+expectvisible activeWalletSelector
+click activeWalletSelector
+expectvisible connectedAppsButton
+click connectedAppsButton
+expectvisible reviewConnectionRequestButton
+click reviewConnectionRequestButton
+expectvisible connectionRequestFooter
+expect approveConnectionButton :: this.enabled === false
+scrollto connectionAccountEligibilityNote
+expect connectionAccountEligibilityNote :: this.text.indexOf("Only public") === 0
+scrollto chooseConnectionAccountButton
+click chooseConnectionAccountButton
+expect approveConnectionButton :: this.enabled === true
+click approveConnectionButton
+clicktext Done

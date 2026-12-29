@@ -39,6 +39,8 @@ private:
 
     LogosAPI* m_logosAPI;
     LogosModules* m_logos;
+    QString m_previousRequest;
+    QString m_previousAccount;
 };
 
 // A module reply the view may show: {ok, stage, accounts, selectedAccount,

@@ -1,0 +1,38 @@
+# Development-only. Generated from the independently verified funded loopback
+# fixture; no Confirm click, signing, or submission here.
+timeout 45000
+step Compose public transfer
+scrollto sendButton
+click sendButton
+expectvisible sendDialog
+click sendRecipientKindPublic
+click sendRecipientOwnerOther
+scrollto sendRecipientField
+set sendRecipientField @FOREIGN_PUBLIC@
+scrollto sendAmountField
+set sendAmountField 0.00001
+scrollto sendPrepareButton
+expect sendPrepareButton :: this.enabled === true
+click sendPrepareButton
+step Explicit fee check
+scrollto sendReviewFeeButton
+click sendReviewFeeButton
+
+step Verify unsigned fee review
+expectvisible sendConfirmSummary
+expect sendConfirmSummary :: this.text.includes("Fee buffer · 10%") && this.text.includes("Enforceable maximum fee")
+expectvisible sendConfirmButton
+scrollto sendAdvancedToggle
+click sendAdvancedToggle
+scrollto sendShieldingFeeBuffer
+expect sendShieldingFeeBuffer :: this.text === "10"
+set sendShieldingFeeBuffer 25
+scrollto sendReviewFeeButton
+expect sendReviewFeeButton :: this.enabled === true
+click sendReviewFeeButton
+expectvisible sendConfirmSummary
+expect sendConfirmSummary :: this.text.includes("Fee buffer · 25%") && this.text.includes("Enforceable maximum fee")
+step Save reviewed draft without submitting
+click sendCloseButton
+expectgone sendDialog
+expect draftsButton :: this.pending === true

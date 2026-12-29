@@ -1,0 +1,16 @@
+timeout 45000
+step Shield auto-review for existing synthetic request
+expectvisible sendConfirmSummary
+expect sendConfirmSummary :: this.text.includes("Fee buffer · 10%") && this.text.includes("Enforceable maximum fee")
+expect sendShieldingFeeBuffer :: this.text === "10"
+step Cancel shield without submission
+click sendCancelRequestButton
+expectvisible cancelPendingDialog
+click confirmPendingCancellation
+expectgone cancelPendingDialog
+expectgone draftCard
+expect draftsButton :: this.pending === false
+step Close empty drafts
+expectvisible emptyDraftsClose
+click emptyDraftsClose
+expectgone emptyDraftsDialog

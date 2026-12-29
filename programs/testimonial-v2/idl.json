@@ -1,0 +1,76 @@
+{
+  "version": "2",
+  "name": "field_testimonial",
+  "description": "Field Testimonial v2. Standard Borsh-compatible message. Program requires an authorized root call, one immutable record per receiver; validates submission identifier, timestamp and text. IDL does not authorize execution.",
+  "messages": [
+    {
+      "name": "publish",
+      "tag": 2,
+      "fields": [
+        {
+          "name": "submission_id",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          }
+        },
+        {
+          "name": "timestamp_ms",
+          "type": "u64"
+        },
+        {
+          "name": "text",
+          "type": "string"
+        },
+        {
+          "name": "username",
+          "type": {
+            "option": "string"
+          }
+        }
+      ]
+    }
+  ],
+  "state": {
+    "defined": "TestimonialRecord"
+  },
+  "types": [
+    {
+      "name": "TestimonialRecord",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "tag",
+            "type": "u8"
+          },
+          {
+            "name": "submission_id",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "timestamp_ms",
+            "type": "u64"
+          },
+          {
+            "name": "text",
+            "type": "string"
+          },
+          {
+            "name": "username",
+            "type": {
+              "option": "string"
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

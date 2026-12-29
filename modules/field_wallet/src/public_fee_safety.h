@@ -25,6 +25,7 @@
 #include <vector>
 
 #include "fee_review.h"
+#include "fee_integer.h"
 #include "transaction_request_store.h"
 
 namespace field {
@@ -90,18 +91,6 @@ inline bool usesPrivateSenderFee(TransactionRequestKind kind)
 
 namespace detail {
 
-using u128 = unsigned __int128;
-
-inline std::optional<u128> parseU128Decimal(const std::string& value)
-{
-    if (!isU128Decimal(value))
-        return std::nullopt;
-    u128 out = 0;
-    for (const char c : value)
-        out = out * 10 + static_cast<u128>(c - '0');   // bounded by isU128Decimal
-    return out;
-}
-
 inline std::optional<u128> parseAmountLe16Hex(const std::string& hex)
 {
     if (hex.size() != 32)
@@ -123,49 +112,6 @@ inline std::optional<u128> parseAmountLe16Hex(const std::string& hex)
     return out;
 }
 
-// LEZ Core's canonical text for a 32-byte account id (Bitcoin alphabet,
-// one '1' per leading zero byte), as it writes a declared fee's payer.
-inline std::optional<std::string> base58AccountId(const std::string& hex64)
-{
-    static const char kAlphabet[] =
-        "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
-    if (hex64.size() != 64)
-        return std::nullopt;
-    std::vector<unsigned char> bytes;
-    for (std::size_t i = 0; i < 64; i += 2) {
-        unsigned value = 0;
-        for (std::size_t j = i; j < i + 2; ++j) {
-            const char c = hex64[j];
-            unsigned digit;
-            if (c >= '0' && c <= '9') digit = static_cast<unsigned>(c - '0');
-            else if (c >= 'a' && c <= 'f') digit = static_cast<unsigned>(c - 'a' + 10);
-            else if (c >= 'A' && c <= 'F') digit = static_cast<unsigned>(c - 'A' + 10);
-            else return std::nullopt;
-            value = value * 16 + digit;
-        }
-        bytes.push_back(static_cast<unsigned char>(value));
-    }
-    std::size_t zeros = 0;
-    while (zeros < bytes.size() && bytes[zeros] == 0)
-        ++zeros;
-    std::vector<unsigned char> digits;   // base 58, least significant first
-    for (const unsigned char b : bytes) {
-        unsigned carry = b;
-        for (auto& d : digits) {
-            carry += static_cast<unsigned>(d) * 256;
-            d = static_cast<unsigned char>(carry % 58);
-            carry /= 58;
-        }
-        while (carry > 0) {
-            digits.push_back(static_cast<unsigned char>(carry % 58));
-            carry /= 58;
-        }
-    }
-    std::string out(zeros, '1');
-    for (auto it = digits.rbegin(); it != digits.rend(); ++it)
-        out += kAlphabet[*it];
-    return out;
-}
 
 } // namespace detail
 
@@ -257,7 +203,7 @@ inline const char* reviewedFeeSafetyError(
 // Private-sender routes after the final dry run with the pinned parameters
 // (headroom, zero tip, the sender as payer) and a read of the sender's
 // private balance: the same fee kind, payer and tip, no refund target, a fee
-// state no older than the review's, a reserve no higher than the reviewed one
+// state no older than the review's, the same reserve as the reviewed one
 // the user approved, and amount + that reserve within the private balance
 // (upstream proves both from the same balance and clamps the reserve only to
 // the whole balance, so a larger sum fails while proving).
@@ -290,8 +236,8 @@ inline const char* privateFeeSafetyError(
     if (!reviewed_reserve.has_value() || !fresh_reserve.has_value() ||
         !at_head.has_value() || *fresh_reserve == 0 || *at_head > *fresh_reserve)
         return "fee_reserve_inconsistent";
-    if (*fresh_reserve > *reviewed_reserve)
-        return "fee_exceeds_review";
+    if (*fresh_reserve != *reviewed_reserve)
+        return "fee_review_changed";
 
     const auto amount = detail::parseAmountLe16Hex(request.amount_le16_hex);
     const auto balance = detail::parseU128Decimal(sender_balance);

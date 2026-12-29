@@ -1,11 +1,10 @@
 #pragma once
 // Wallet display identity for the Field Wallet UI.
 //
-// Shared default wallet: the LEZ wallet at LEZ Core's wallet_dir() (config.json
-// and storage.json). Any LEZ app may have created it -- the official LEZ Wallet
-// keeps its wallet there too -- so Field lists it as shared, never as a wallet
-// Field manages. Named wallets live under wallet_dir()/wallets/<name>/ and are
-// Field's own; "default" is never a valid name for them.
+// The default wallet is the Field-owned config.json/storage.json pair at
+// its adapter wallet root. Named wallets are beneath wallet/wallets/<name>/.
+// Keep shared_default as the historical wire discriminator only; it does not
+// imply that a second LEZ application owns or may concurrently open the vault.
 //
 // Display metadata (wallet and account names, the last selected account) is
 // kept in one INI file inside this module instance's persistence folder. The

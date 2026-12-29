@@ -3,10 +3,12 @@
 
 #include <cstdint>
 #include <optional>
+#include <memory>
 #include <string>
 
 #include <logos_module_context.h>
 #include "wallet_lifecycle_gate.h"
+#include "program_registry_evidence.h"
 #include "process_lock.h"
 #include "logos_sdk.h"
 #include "provider_state.h"
@@ -16,6 +18,12 @@
 #include "account_persistence.h"
 #include "restore_guard.h"
 #include "sync_freshness.h"
+#include "native_fee_buffer.h"
+#include "private_receipt_journal.h"
+#include "display_program_evidence_cache.h"
+
+namespace field::official_lez { struct RuntimeModules; struct TransferReply; }
+namespace logos { struct LogosCaller; }
 
 class FieldWalletModule : public LogosModuleContext {
 public:
@@ -87,6 +95,23 @@ public:
     /// (it must derive the account). Trusted wallet UI only.
     std::string wallet_get_public_account_initial_key(const std::string& account_id);
 
+    /// Read only: public nullifier + viewing keys for one owned private
+    /// account in a verified wallet/zone. Trusted wallet UI only; no secrets.
+    /// Available only while the private-payment inbox capability is available.
+    std::string wallet_get_private_account_receive_keys(const std::string& account_id);
+
+    // Native private payment inbox: trusted UI, selected owned private account.
+    std::string wallet_list_private_inbox(const std::string& account_id);
+    std::string wallet_review_private_receipt(const std::string& account_id,
+        const std::string& position_decimal, const std::string& payer_id, const std::string& buffer_percent);
+    /// Invalidate a dismissed receipt quote without signing or sending.
+    std::string wallet_cancel_private_receipt_review(const std::string& account_id,
+        const std::string& position_decimal, const std::string& approval_digest);
+    std::string wallet_claim_private_receipt(const std::string& account_id,
+        const std::string& position_decimal, const std::string& approval_digest);
+    std::string wallet_check_private_receipt(const std::string& account_id,
+        const std::string& position_decimal);
+
     std::string wallet_get_receive_details(
         const std::string& account_id);
 
@@ -123,6 +148,11 @@ public:
     std::string provider_get_accounts();
 
     /// Read an approved account balance for the authenticated dApp caller.
+    std::string provider_get_public_token_balance(const std::string& account_id,
+        const std::string& expected_zone, const std::string& program_id,
+        const std::string& definition);
+    std::string provider_get_public_token_holdings(const std::string& account_id,
+        const std::string& expected_zone,const std::string& token_program,const std::string& definition);
     std::string provider_get_balance(const std::string& account_id);
 
     /// Persist one app-origin public program call (the app's exact
@@ -132,6 +162,23 @@ public:
         const std::string& instruction_hex);
     /// Read-only review evidence for one app-origin program call (trusted UI).
     std::string approval_verify_program_source(uint64_t request_id);
+    // Trusted UI only. Unsigned review and explicit digest-bound confirmation.
+    std::string approval_review_program_call(uint64_t request_id, uint64_t buffer_percent);
+    std::string approval_execute_program_call(uint64_t request_id, const std::string& digest);
+    std::string approval_clear_program_fee();
+    // Dedicated trusted confirmation for the explicit owned-private token
+    // destination. Generic program Confirm cannot authorize this route.
+    std::string wallet_prepare_owned_private_token_call(const std::string& account_id,
+        const std::string& expected_zone,const std::string& program_id,
+        const std::string& definition,const std::string& recipient,const std::string& amount_le16_hex);
+    std::string wallet_prepare_foreign_private_token_call(const std::string& account_id,const std::string& expected_zone,
+        const std::string& program_id,const std::string& definition,const std::string& receive_request,const std::string& amount_le16_hex);
+    std::string wallet_prepare_token_receive_link(const std::string& account_id,const std::string& expected_zone,
+        const std::string& program_id,const std::string& definition,const std::string& payer);
+    std::string wallet_get_token_receive_link(const std::string& account_id,const std::string& expected_zone,
+        const std::string& program_id,const std::string& definition);
+    std::string approval_review_owned_private_token_call(uint64_t request_id,uint64_t buffer_percent);
+    std::string approval_execute_owned_private_token_call(uint64_t request_id,const std::string& digest);
 
     /// Prepare a wallet-owned public native transfer without executing it.
     // Prepare a public-to-owned-private native transfer without submission.
@@ -231,6 +278,12 @@ public:
     /// Recover this app's pending review for one program after an app restart.
     std::string provider_get_my_pending_program_call(const std::string& program_id);
 
+    /// Attach the IDL bytes (hex) for this app's pending program-call review.
+    /// Kept only when they hash to the IDL reference of the program's fresh
+    /// registry deployer entry; used to decode the review. Never authorizes
+    /// execution.
+    std::string provider_attach_program_idl(uint64_t request_id, const std::string& idl_hex);
+
     /// List pending dApp capability requests for Field Wallet UI.
     std::string approval_list_requests();
 
@@ -254,10 +307,14 @@ public:
     /// broadcasts. Requests must be reviewed before they can execute.
     std::string wallet_review_transfer(uint64_t request_id);
 
-    /// Public Send review without signing: record the maximum fee the user
-    /// approves for this exact pending request (payer, recipient, amount).
-    /// Calls no LEZ transfer and no dry run; reads only the balance and the
-    /// fee-state height. The network fee estimate is unavailable.
+    /// Same unsigned dry run with a user-selected public shielding buffer.
+    std::string wallet_review_transfer_with_buffer(uint64_t request_id, uint64_t buffer_percent,
+                                                    const std::string& exact_maximum);
+
+    /// Unsigned Public Send review of a verified, admitted pair. Quote the
+    /// pinned network fee and persist a cap derived from "buffer:PERCENT"
+    /// or an explicit decimal cap that covers the same verified reserve.
+    /// Calls no LEZ transfer, proof or signing operation.
     std::string wallet_review_transfer_unsigned(
         uint64_t request_id,
         const std::string& max_fee);
@@ -273,6 +330,21 @@ public:
     /// No token transaction is journaled, signed or submitted.
     std::string wallet_discover_token(const std::string& account_id,
                                       const std::string& definition_id);
+    // Bounded display-only snapshot of up to eight tracked definitions.
+    std::string wallet_discover_tokens(const std::string& account_id,
+                                       const std::string& definitions_json);
+    std::string wallet_resolve_associated_token_recipient(const std::string& owner,const std::string& expected_zone,
+        const std::string& token_program,const std::string& definition,const std::string& destination_kind);
+    std::string wallet_prepare_associated_private_token_call(const std::string& owner,const std::string& zone,
+        const std::string& token_program,const std::string& definition,const std::string& recipient_or_link,
+        const std::string& amount_le16,const std::string& route);
+    std::string wallet_prepare_associated_token_call(const std::string& owner,const std::string& expected_zone,
+        const std::string& token_program,const std::string& definition,const std::string& operation,
+        const std::string& source_kind,const std::string& destination_kind,const std::string& destination_owner,
+        const std::string& amount_le16);
+    std::string wallet_prepare_token_call(const std::string& account_id,
+        const std::string& expected_zone, const std::string& program_id,
+        const std::string& definition, const std::string& instruction_hex);
     std::string wallet_preflight_token_transfer(const std::string& sender,
                                                 const std::string& recipient,
                                                 const std::string& definition,
@@ -346,13 +418,53 @@ protected:
     void onContextReady() override;
 
 private:
+    std::optional<field::FeeReview> foreignPrivatePublicFee(const field::TransactionRequest& request);
+    std::optional<field::AdmittedPublicFeeQuote> admittedPublicSendFee(
+        const field::TransactionRequest& request, const std::string& fee_state);
     std::string approval_execute_transaction_impl(uint64_t request_id, const std::string* keycard_pin, field::TransactionOrigin required_origin, const std::string* approved_max_fee = nullptr);
     std::string activeWalletScope() const;
     // The zone a provider grant must be bound to: the wallet's verified zone,
     // or none (no access at all) while the zone binding awaits reopen.
     std::string providerGrantZone() const;
-    const char* programSourceStatus(const field::TransactionRequest& request);
     nlohmann::json programRegistryEvidence(const field::TransactionRequest& request);
+    field::ProgramRegistryLookup programRegistryLookup(const field::TransactionRequest& request, field::DisplayProgramEvidenceCache* display_cache=nullptr);
+    bool programApprovalContext(const field::TransactionRequest& request) const;
+    std::string prepareAssociatedToken(const field::token_review::AssociatedCall& call,const std::string& zone,
+        const logos::LogosCaller* caller);
+    std::optional<nlohmann::json> associatedRecipient(const std::string& owner,const std::string& zone,
+        const std::string& program,const std::string& definition,const std::string& kind);
+    std::optional<field::token_review::AssociatedIntent> active_associated_token_review_;
+    std::optional<field::token_review::AssociatedPrivateIntent> active_associated_private_review_;
+    std::string prepareAssociatedPrivateToken(const std::string& owner,const std::string& zone,const std::string& definition,
+        const std::string& recipient_or_link,const std::string& amount,const std::string& route,const logos::LogosCaller* caller);
+    bool associatedPrivateContext(const field::TransactionRequest& q,bool allow_preview) const;
+
+
+    struct GenericQuoteSnapshot {
+        std::optional<field::token_review::Intent> token;
+        field::generic_approval::FreshQuote fresh;
+        field::generic_approval::Review suggested;
+        std::string next_reserve;
+        nlohmann::json fee_state;
+    };
+    std::optional<GenericQuoteSnapshot> genericProgramQuote(const field::TransactionRequest& request,
+                                                           unsigned buffer_percent);
+    std::optional<field::generic_approval::Review> active_program_review_;
+    std::optional<field::token_review::Intent> active_token_review_;
+    std::optional<field::token_review::OwnedPrivateIntent> active_private_token_review_;
+    std::optional<field::token_review::ForeignPrivateIntent> active_foreign_token_review_;
+    std::optional<field::token_review::ReceiveLinkIntent> active_receive_link_review_;
+    bool asyncTokenContext(const field::TransactionRequest&,bool);
+    std::string prepareForeignToken(const std::string&,const std::string&,const std::string&,
+        const std::string&,const std::string&,const std::string&,const logos::LogosCaller*,std::string_view);
+    bool ownedPrivateTokenApprovalContext(const field::TransactionRequest& q,bool allow_preview) const;
+    bool ownedPrivateProviderDestinationAllowed(const logos::LogosCaller& caller,
+        const field::TransactionRequest& q,const std::string& scope,const std::string& zone) const;
+    bool finishOwnedPrivatePreview(uint64_t request_id,const field::official_lez::TransferReply& result);
+    std::atomic<std::uint64_t> generic_review_generation_{0};
+    std::uint64_t active_program_review_generation_=0;
+    std::optional<std::string> storedProgramIdl(const field::RegistryContentRef& ref);
+    bool storeProgramIdl(const field::RegistryContentRef& ref, const std::string& bytes);
     field::ConnectionContext connectionContext() const;
     void invalidateConnectionSession();
     // Gate 2: re-evaluate zone binding for the open wallet's config.
@@ -361,7 +473,11 @@ private:
     std::optional<std::string> refuseIfNotOperational(const char* op);
 
     nlohmann::json discoverTokenImpl(const std::string& account_id,
-                                     const std::string& definition_id);
+                                     const std::string& definition_id,
+                                     std::string* verified_elf_hex = nullptr, bool public_only = false,
+                                     field::DisplayProgramEvidenceCache* display_cache = nullptr,
+                                     std::string* batch_public_owner = nullptr);
+    field::DisplayProgramEvidenceCache display_program_cache_;
     std::string syncActivityImpl(
         const std::string& first_block,
         const std::string& max_blocks,
@@ -375,6 +491,11 @@ private:
         const std::string& amount_le16_hex);
     bool privateTransferStateCurrent(const field::TransactionRequest& request);
     bool privateStateSynced();
+    bool receiveLinkStateCurrent(uint64_t minimum_block);
+    // Caller holds the exclusive wallet operation lock. No transaction is
+    // prepared or sent by this bounded, incremental synchronization.
+    const char* ensureReceiveLinkPrivateState(const std::string& wallet,
+        const std::string& zone,uint64_t minimum_block,bool persist_current);
     bool deshieldingRecipientAdmitted(const field::TransactionRequest& request);
     std::string proposeAppTransfer(const char* op, field::TransactionRequestKind kind,
         const std::string& account_id, const std::string& expected_zone,
@@ -417,8 +538,18 @@ private:
     // Exclusive locks: the persistence folder for the life of the process,
     // and the open wallet's folder while it is open.
     field::ExclusiveLock instance_lock_;
-    field::ExclusiveLock wallet_lock_;
+    std::optional<field::PrivateReceiptApproval> private_receipt_approval_;
+    bool privateReceiptRuntimeReady();
+    std::string reconcilePrivateReceiptRecord(field::ReceiptJournal& journal,
+        nlohmann::json& record, const std::string& scope, const std::string& zone,
+        const std::string& account_id, uint64_t position, bool allow_sync,
+        bool position_absent);
+    bool privateReceiptContext(const std::string& account_id, const std::string& payer_id = "");
+    std::optional<field::NativePendingCredit> findPrivateCredit(const std::string& account_id, uint64_t position);
+    std::unique_ptr<field::official_lez::RuntimeModules> official_runtime_;
+    field::official_lez::RuntimeModules& walletRuntime();
     bool instance_locked_out_ = false;
+    bool migration_blocked_ = false;
 };
 
 #endif // FIELD_WALLET_MODULE_H

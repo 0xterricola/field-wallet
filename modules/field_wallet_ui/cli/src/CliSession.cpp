@@ -13,6 +13,8 @@
 #include <QJsonDocument>
 #include <QRemoteObjectPendingReply>
 #include <QThread>
+#include <QScopeGuard>
+#include <QVector>
 
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -130,6 +132,16 @@ QString nativeAmountHex(const QString& value)
     return QString::fromLatin1(littleEndian.toHex());
 }
 
+bool canonicalFeeHeight(const QJsonValue& field, qulonglong& height)
+{
+    if (!field.isString())
+        return false;
+    bool valid = false;
+    const QString text = field.toString();
+    height = text.toULongLong(&valid);
+    return valid && QString::number(height) == text;
+}
+
 qulonglong parseRequestId(const QString& id)
 {
     bool valid = false;
@@ -206,8 +218,8 @@ QString CliSession::usage()
         "field-wallet-cli --session DIR [host options] <command> [args]\n"
         "Inspect: status | wallets | accounts | balance [ACCOUNT_ID] | receive [ACCOUNT_ID] | history | zone\n"
         "Native TestToken transfers (every supported route):\n"
-        "  send --from PUBLIC_ID --to PUBLIC_ID --amount BASE_UNITS --max-fee BASE_UNITS\n"
-        "       Public Send: reviewed without signing at your maximum; returns approval_required.\n"
+        "  send --from PUBLIC_ID --to PUBLIC_ID --amount BASE_UNITS [--fee-buffer PERCENT | --max-fee BASE_UNITS]\n"
+        "       Public Send: verified unsigned network fee; 10% buffer by default; returns approval_required.\n"
         "  send --from ACCOUNT_ID --to ACCOUNT_ID --amount BASE_UNITS\n"
         "       Public -> own private, own private -> own private, own private -> own or\n"
         "       admitted public: unsigned, unproven dry-run fee review; returns approval_required.\n"
@@ -251,8 +263,109 @@ bool CliSession::waitIdle()
 {
     return waitUntil([this] {
         return !m_backend->walletBusy() && !m_backend->walletSwitchBusy() &&
-               !m_backend->accountBusy();
+               !m_backend->accountBusy() && !m_backend->executionStatusPending() &&
+               !m_backend->backgroundSyncInFlight();
     }, m_timeoutMs);
+}
+
+// A yielded private-entry scan can be between RPCs (all ordinary busy flags
+// false), and initial zone preview is asynchronous. Neither implies fresh
+// private state. Keep the CLI's explicit sync bounded and scoped to the
+// selected account, wallet and exact verified zone. No approval is attempted
+// here, and the only sync requested is the backend's ordinary read-side scan.
+bool CliSession::syncVerifiedPrivate(CommandResult& failure)
+{
+    const QString storage = m_backend->storagePath(), account = m_backend->accountId();
+    const auto scopeMatches = [&] {
+        return m_backend->walletState() == QStringLiteral("open") &&
+            m_backend->accountKind() == QStringLiteral("private") &&
+            m_backend->storagePath() == storage && m_backend->accountId() == account &&
+            !storage.isEmpty() && isHexId(account);
+    };
+    const auto zoneVerified = [&] {
+        const auto zone = parseObject(m_backend->zoneBindingJson());
+        // The backend already validates and projects this object (no raw ok flag).
+        return zone.value("code") == QJsonValue(QStringLiteral("zone_already_bound")) &&
+            zone.value("pendingReopen") == QJsonValue(false) &&
+            isHexId(zone.value("zoneId").toString());
+    };
+    QElapsedTimer timer; timer.start();
+    const auto remaining = [&] { return qMax(0, m_timeoutMs - int(timer.elapsed())); };
+    const auto boundedBarrier = [&] {
+        const int ms = remaining();
+        if (ms <= 0) return false;
+        auto reply = m_backend->ping();
+        return reply.waitForFinished(ms) && !reply.error();
+    };
+    const auto idle = [&] {
+        return !m_backend->walletBusy() && !m_backend->walletSwitchBusy() &&
+            !m_backend->accountBusy() && !m_backend->executionStatusPending() &&
+            !m_backend->backgroundSyncInFlight() && !m_backend->privateScanInFlight() &&
+            !m_backend->assetsRefreshInFlight();
+    };
+    bool changed = !scopeMatches();
+    QString verifiedZone = zoneVerified() ? m_backend->zoneBindingJson() : QString();
+    bool requested = false, sawScan = false;
+    const auto observe = [&] {
+        if (!scopeMatches() || (!verifiedZone.isEmpty() && m_backend->zoneBindingJson() != verifiedZone))
+            changed = true;
+        else if (verifiedZone.isEmpty() && zoneVerified())
+            verifiedZone = m_backend->zoneBindingJson(); // first verified scope, never replace it
+        if (requested && m_backend->privateScanInFlight()) sawScan = true;
+    };
+    QVector<QMetaObject::Connection> guards;
+    guards << QObject::connect(m_backend, &FieldWalletBackendReplica::storagePathChanged, m_backend, observe)
+           << QObject::connect(m_backend, &FieldWalletBackendReplica::accountIdChanged, m_backend, observe)
+           << QObject::connect(m_backend, &FieldWalletBackendReplica::accountKindChanged, m_backend, observe)
+           << QObject::connect(m_backend, &FieldWalletBackendReplica::walletStateChanged, m_backend, observe)
+           << QObject::connect(m_backend, &FieldWalletBackendReplica::zoneBindingJsonChanged, m_backend, observe)
+           << QObject::connect(m_backend, &FieldWalletBackendReplica::privateScanInFlightChanged, m_backend, observe);
+    const auto disconnect = qScopeGuard([&] { for (const auto& guard : guards) QObject::disconnect(guard); });
+    const auto failSync = [&](int code, const QString& reason) {
+        failure = fail(code, reason, {{"accountId", account}});
+        return false;
+    };
+    if (changed)
+        return failSync(kRefused, QStringLiteral("private_sync_scope_changed"));
+    if (!zoneVerified()) {
+        m_backend->refreshZoneBinding();
+        if (!boundedBarrier() || !waitUntil([&] { return changed || zoneVerified(); }, remaining()))
+            return failSync(kTimeout, QStringLiteral("private_zone_unverified"));
+    }
+    if (changed || !zoneVerified())
+        return failSync(kRefused, QStringLiteral("private_sync_scope_changed"));
+    observe();
+    if (changed)
+        return failSync(kRefused, QStringLiteral("private_sync_scope_changed"));
+    // Let an already-started entry scan finish or yield before requesting
+    // one explicit scan. Do not send a second sync into an active lease.
+    if (!waitUntil([&] { return changed || idle(); }, remaining()))
+        return failSync(kTimeout, QStringLiteral("private_sync_timeout"));
+    if (changed)
+        return failSync(kRefused, QStringLiteral("private_sync_scope_changed"));
+    const double beforeSync = m_backend->privateLastSyncedMs();
+    requested = true;
+    m_backend->syncPrivateBalance();
+    if (!boundedBarrier())
+        return failSync(kTimeout, QStringLiteral("private_sync_timeout"));
+    const auto verifiedComplete = [&] {
+        // A no-op sync, stale persisted timestamp, or yielded partial must
+        // not be treated as this command's completed synchronization.
+        return idle() && m_backend->privateSyncState() == QStringLiteral("synced") &&
+            m_backend->privateLastSyncedMs() > 0 &&
+            (sawScan || m_backend->privateLastSyncedMs() > beforeSync) &&
+            !m_backend->syncIncomplete() && m_backend->walletError().isEmpty();
+    };
+    if (!waitUntil([&] {
+            return changed || verifiedComplete() ||
+                (idle() && m_backend->privateSyncState() == QStringLiteral("failed"));
+        }, remaining()))
+        return failSync(kTimeout, QStringLiteral("private_sync_timeout"));
+    if (changed)
+        return failSync(kRefused, QStringLiteral("private_sync_scope_changed"));
+    if (!verifiedComplete())
+        return failSync(kRefused, QStringLiteral("private_sync_unverified"));
+    return true;
 }
 
 QString CliSession::usageError(const QStringList& args)
@@ -263,9 +376,10 @@ QString CliSession::usageError(const QStringList& args)
     if (command == QStringLiteral("send")) {
         const bool publicSend = count == 9 && args[7] == QStringLiteral("--max-fee") &&
                                 args[3] == QStringLiteral("--to");
-        const bool reviewed = count == 7 &&
+        const bool reviewed = (count == 7 || (count == 9 && args[7] == QStringLiteral("--fee-buffer"))) &&
             (args[3] == QStringLiteral("--to") || args[3] == QStringLiteral("--to-keys"));
-        if ((!publicSend && !reviewed) || args[1] != QStringLiteral("--from") ||
+        if ((!publicSend && !reviewed) || (publicSend && nativeAmountHex(args[8]).isEmpty()) ||
+            args[1] != QStringLiteral("--from") ||
             args[5] != QStringLiteral("--amount"))
             return QStringLiteral("send_requires_from_to_amount_and_max_fee");
     } else if (command == QStringLiteral("approve")) {
@@ -412,10 +526,13 @@ CommandResult CliSession::balance(const QStringList& args)
     // A private balance is read after synchronizing private state.
     bool privateSynced = false;
     if (m_backend->accountKind() == QStringLiteral("private")) {
-        m_backend->syncPrivateBalance();
-        if (!barrier() || !waitIdle())
-            return fail(kTimeout, QStringLiteral("private_sync_timeout"));
-        privateSynced = m_backend->walletError().isEmpty();
+        if (!syncVerifiedPrivate(failure))
+            return failure;
+        const QString value = m_backend->balanceRaw();
+        if (!m_backend->assetsRefreshError().isEmpty() ||
+            (value != QStringLiteral("0") && nativeAmountHex(value).isEmpty()))
+            return fail(kRefused, QStringLiteral("private_balance_unverified"));
+        privateSynced = true;
     }
     return ok({{"accountId", m_backend->accountId()},
                {"privateStateSynced", privateSynced},
@@ -479,15 +596,16 @@ CommandResult CliSession::zone()
 
 CommandResult CliSession::send(const QStringList& args)
 {
-    if (args.size() == 6)
+    if (args.size() == 6 || args[6] == QStringLiteral("--fee-buffer"))
         return sendReviewed(args);
     const QString from = args[1].toLower();
     const QString to = args[3].toLower();
     const QString amount = args[5];
-    const QString maximum = args[7];
+    const QString quoteInput = args[7];
+    const bool modeled = quoteInput.startsWith(QStringLiteral("buffer:"));
     const QString amountHex = nativeAmountHex(amount);
     if (!isHexId(from) || !isHexId(to) || from == to ||
-        amountHex.isEmpty() || nativeAmountHex(maximum).isEmpty())
+        amountHex.isEmpty() || (!modeled && nativeAmountHex(quoteInput).isEmpty()))
         return fail(kUsage, QStringLiteral("invalid_public_send_terms"));
     if (m_sessionDir.isEmpty() || m_backend->storagePath().isEmpty())
         return fail(kRefused, QStringLiteral("review_receipt_session_required"));
@@ -509,17 +627,23 @@ CommandResult CliSession::send(const QStringList& args)
     const auto requestId = parseRequestId(id);
     QJsonObject intent{{"requestId", id}, {"accountId", from},
                        {"destinationAccountId", to}, {"amountLe16Hex", amountHex},
-                       {"maxCharge", maximum}, {"version", 1}};
+                       {"quoteInput", quoteInput}, {"version", 1}};
     if (!requestId || !matchesIntent(prepared, intent))
         return fail(kRefused, QStringLiteral("prepare_refused"), {{"requestId", id}});
 
     QJsonObject review;
-    if (!reviewPublic(requestId, maximum, {}, review, failure))
+    if (!reviewPublic(requestId, quoteInput, {}, review, failure))
         return failure;
 
     // Core verifies the payer derives from the request sender. Its display
     // uses Base58 whereas the saved sender is the hex account ID.
     intent.insert("reviewPayer", review.value("payer"));
+    intent.insert("maxCharge", review.value("maxCharge"));
+    {
+        intent.insert("quoteNonce", review.value("quoteNonce"));
+        intent.insert("quoteZone", review.value("quoteZone"));
+        intent.insert("quoteHeight", review.value("height"));
+    }
     if (!writeExclusive(receiptPath(id), QJsonDocument(intent).toJson(QJsonDocument::Compact)))
         return fail(kRefused, QStringLiteral("review_receipt_write_failed"), {{"requestId", id}});
 
@@ -553,6 +677,9 @@ CommandResult CliSession::approve(const QStringList& args)
         intent.value("reviewPayer").toString().isEmpty() ||
         intent.value("amountLe16Hex").toString().size() != 32)
         return fail(kRefused, QStringLiteral("review_receipt_missing_or_invalid"), {{"requestId", id}});
+    qulonglong originalHeight = 0;
+    if (!canonicalFeeHeight(intent.value("quoteHeight"), originalHeight))
+        return fail(kRefused, QStringLiteral("review_receipt_missing_or_invalid"), {{"requestId", id}});
     if (intent.value("maxCharge").toString() != maximum)
         return fail(kRefused, QStringLiteral("accepted_charge_differs_from_review"),
                     {{"requestId", id}});
@@ -575,8 +702,18 @@ CommandResult CliSession::approve(const QStringList& args)
     // Resuming clears backend review context. Re-establish it unsigned at
     // the *recorded* maximum. Any caller-provided change was refused above.
     QJsonObject review;
+    // Re-read the network state against the cap already approved (not a
+    // newly calculated buffer): a fee change within the cap is allowed.
     if (!reviewPublic(requestId, maximum, intent.value("reviewPayer").toString(), review, failure))
         return failure;
+    qulonglong freshHeight = 0;
+    if (!canonicalFeeHeight(review.value("height"), freshHeight) ||
+        review.value("maxCharge").toString() != maximum ||
+        (review.value("quoteNonce") != intent.value("quoteNonce") ||
+          review.value("quoteZone") != intent.value("quoteZone") ||
+          freshHeight < originalHeight))
+        return fail(kRefused, QStringLiteral("fee_changed_review_again"),
+                    {{"requestId", id}, {"feeReview", review}});
 
     // Keep a conservative local one-shot marker across CLI restarts. The
     // backend also writes its own authoritative barrier before broadcasting.
@@ -613,20 +750,29 @@ CommandResult CliSession::poll(const QStringList& args)
     m_backend->pollWalletTransaction(request);
     if (!barrier() || !waitUntil([this] { return !m_backend->walletPollBusy(); }, m_timeoutMs))
         return fail(kTimeout, QStringLiteral("poll_timeout"), {{"requestId", id}});
-    QJsonObject found;
-    if (!waitUntil([this, &found, &id] {
-            for (const auto& row : parseValue(m_backend->walletTransactionsJson()).toArray()) {
-                if (row.toObject().value("requestId").toString() == id) {
-                    found = row.toObject();
-                    return true;
-                }
-            }
-            return !m_backend->walletTransactionsError().isEmpty();
-        }, m_timeoutMs))
-        return fail(kTimeout, QStringLiteral("poll_status_unavailable"), {{"requestId", id}});
-    if (found.isEmpty() || !m_backend->walletTransactionsError().isEmpty())
-        return fail(kRefused, QStringLiteral("poll_status_unavailable"), {{"requestId", id}});
-    return ok({{"request", found}});
+    // Poll completion is durable in Core; request a fresh correlated history
+    // snapshot rather than waiting on the UI's opportunistic shared cache.
+    // Auto-sync can temporarily defer these read-only requests. Never retry
+    // an approval or submission here.
+    const auto attempt=QUuid::createUuid().toString(QUuid::WithoutBraces);
+    QElapsedTimer refreshClock;refreshClock.start();
+    m_backend->inspectWalletHistory(attempt);
+    QJsonObject snapshot;
+    if(!waitUntil([this,&snapshot,&attempt,&refreshClock]{
+        snapshot=parseObject(m_backend->walletHistoryInspection());
+        if(snapshot.value("attempt").toString()==attempt)return true;
+        if(!m_backend->backgroundSyncInFlight()&&refreshClock.elapsed()>=1000){
+            refreshClock.restart();m_backend->inspectWalletHistory(attempt);
+        }
+        return false;
+    },qMin(m_timeoutMs,30000)))
+        return fail(kTimeout,QStringLiteral("poll_status_unavailable"),{{"requestId",id}});
+    if(!snapshot.value("ok").toBool()||!snapshot.value("requests").isArray())
+        return fail(kRefused,QStringLiteral("poll_status_unavailable"),{{"requestId",id}});
+    for(const auto& row:snapshot.value("requests").toArray())
+        if(row.toObject().value("requestId").toString()==id)
+            return ok({{"request",row.toObject()}});
+    return fail(kRefused,QStringLiteral("poll_status_unavailable"),{{"requestId",id}});
 }
 
 namespace {
@@ -715,14 +861,21 @@ CommandResult CliSession::sendReviewed(const QStringList& args)
     for (const QJsonValue& v : parseValue(m_backend->accountsJson()).toArray())
         if (!keys && v.toObject().value("accountId").toString().compare(to, Qt::CaseInsensitive) == 0)
             recipientKind = v.toObject().value("accountKind").toString();
-    // A public sender to a public account is a Public Send (--max-fee).
-    if (!keys && senderKind == QStringLiteral("public") && recipientKind != QStringLiteral("private"))
-        return fail(kUsage, QStringLiteral("public_send_requires_max_fee"));
+    if (!keys && senderKind == QStringLiteral("public") && recipientKind != QStringLiteral("private")) {
+        QStringList quoted = args.mid(0, 6);
+        quoted << QStringLiteral("--max-fee") <<
+            (QStringLiteral("buffer:") + (args.size() == 8 ? args[7] : QStringLiteral("10")));
+        return send(quoted);
+    }
+    bool validBuffer = true;
+    const quint32 buffer = args.size() == 8 ? args[7].toUInt(&validBuffer) : 10;
+    if (!validBuffer || (args.size() == 8 && (senderKind == QStringLiteral("private") ||
+                                             args[7] != QString::number(buffer))))
+        return fail(kUsage, QStringLiteral("invalid_shielding_fee_buffer"));
     if (senderKind == QStringLiteral("private")) {
         // Private routes need synchronized private state (Field Core checks).
-        m_backend->syncPrivateBalance();
-        if (!barrier() || !waitIdle())
-            return fail(kTimeout, QStringLiteral("private_sync_timeout"));
+        if (!syncVerifiedPrivate(failure))
+            return failure;
     }
 
     if (keys)
@@ -746,14 +899,15 @@ CommandResult CliSession::sendReviewed(const QStringList& args)
                     {{"requestId", id}, {"error", m_backend->sendError()}});
 
     QJsonObject review;
-    if (!reviewDryRun(requestId, senderKind, {}, review, failure))
+    if (!reviewDryRun(requestId, senderKind, {}, buffer, {}, review, failure))
         return failure;
     const QString feeKind = review.value("kind").toString();
     QJsonObject intent{{"version", 2}, {"requestId", id}, {"kind", kind},
                        {"accountId", from},
                        {"destinationAccountId", prepared.value("destinationAccountId")},
                        {"amountLe16Hex", amountHex}, {"feeKind", feeKind},
-                       {"charge", review.value("maxCharge")},
+                       {"charge", review.value("maxCharge")}, {"bufferPercent", QString::number(buffer)},
+                       {"gasLimit", review.value("gasLimit")},
                        {"reviewPayer", review.value("payer")},
                        {"recipientKeysFingerprint", prepared.value("recipientKeysFingerprint").toString()}};
     if (!writeExclusive(receiptPath(id), QJsonDocument(intent).toJson(QJsonDocument::Compact)))
@@ -774,11 +928,14 @@ CommandResult CliSession::sendReviewed(const QStringList& args)
 }
 
 bool CliSession::reviewDryRun(qulonglong requestId, const QString& senderKind,
-                              const QString& expectedPayer, QJsonObject& review,
+                              const QString& expectedPayer, quint32 buffer, const QString& maximum, QJsonObject& review,
                               CommandResult& failure)
 {
     const QString id = QString::number(requestId);
-    m_backend->reviewWalletSendWithTip(requestId, QStringLiteral("0"));
+    if (senderKind == QStringLiteral("private"))
+        m_backend->reviewWalletSendWithTip(requestId, QStringLiteral("0"));
+    else
+        m_backend->reviewShieldingAtMaximum(requestId, buffer, maximum);
     if (!barrier() || !waitUntil([this] { return !m_backend->sendReviewBusy(); },
                                  senderKind == QStringLiteral("private")
                                      ? std::max(m_timeoutMs, 15 * 60 * 1000) : m_timeoutMs)) {
@@ -799,6 +956,12 @@ bool CliSession::reviewDryRun(qulonglong requestId, const QString& senderKind,
                        {{"requestId", id},
                         {"code", error.startsWith(QStringLiteral("review: ")) ? error.mid(8) : error}});
         return false;
+    }
+    if (wantKind == QStringLiteral("private")) {
+        review.insert("chargeIsMaximum", false);
+        review.insert("reserveDisclosure", QStringLiteral(
+            "Nothing is held during review. LEZ reprices at submission, so the "
+            "actual charge may be higher. Any refund depends on protocol settlement."));
     }
     return true;
 }
@@ -821,7 +984,7 @@ CommandResult CliSession::approveReviewed(const QStringList& args)
         (feeKind != QStringLiteral("public") && feeKind != QStringLiteral("private")))
         return fail(kRefused, QStringLiteral("review_receipt_missing_or_invalid"), {{"requestId", id}});
     // The flag names what is being accepted: a public maximum, or a private
-    // fee reserve (which LEZ re-prices and refunds privately; never a maximum).
+    // fee reserve (repriced by LEZ at submission; never a maximum).
     if (args[1] != (feeKind == QStringLiteral("private") ? QStringLiteral("--accept-reserve")
                                                        : QStringLiteral("--accept-max-charge")))
         return fail(kUsage, QStringLiteral("approval_flag_does_not_match_fee_kind"),
@@ -836,9 +999,8 @@ CommandResult CliSession::approveReviewed(const QStringList& args)
         return failure;
     const QString senderKind = m_backend->accountKind();
     if (senderKind == QStringLiteral("private")) {
-        m_backend->syncPrivateBalance();
-        if (!barrier() || !waitIdle())
-            return fail(kTimeout, QStringLiteral("private_sync_timeout"));
+        if (!syncVerifiedPrivate(failure))
+            return failure;
     }
     m_backend->resumePendingWalletSend(requestId);
     if (!barrier() || !waitUntil([this] { return !m_backend->sendBusy(); }, m_timeoutMs))
@@ -849,10 +1011,18 @@ CommandResult CliSession::approveReviewed(const QStringList& args)
     // A fresh dry run re-establishes the review context. A different fee
     // sends nothing: the new terms are recorded and must be approved again.
     QJsonObject review;
-    if (!reviewDryRun(requestId, senderKind, intent.value("reviewPayer").toString(), review, failure))
+    bool bufferOk = false;
+    const quint32 buffer = intent.value("bufferPercent").toString().toUInt(&bufferOk);
+    if (!bufferOk)
+        return fail(kRefused, QStringLiteral("review_fee_buffer_missing"), {{"requestId", id}});
+    if (!reviewDryRun(requestId, senderKind, intent.value("reviewPayer").toString(), buffer,
+                      feeKind == QStringLiteral("public") ? accepted : QString(), review, failure))
         return failure;
-    if (review.value("maxCharge").toString() != accepted) {
+    if (review.value("maxCharge").toString() != accepted ||
+        (feeKind == QStringLiteral("public") && (intent.value("gasLimit").toString().isEmpty() ||
+         review.value("gasLimit") != intent.value("gasLimit")))) {
         intent.insert("charge", review.value("maxCharge"));
+        intent.insert("gasLimit", review.value("gasLimit"));
         if (!replaceReceipt(receipt, QJsonDocument(intent).toJson(QJsonDocument::Compact)))
             return fail(kRefused, QStringLiteral("review_receipt_write_failed"), {{"requestId", id}});
         return fail(kRefused, QStringLiteral("fee_changed_review_again"),
@@ -919,15 +1089,21 @@ bool CliSession::reviewPublic(qulonglong requestId, const QString& maximum,
         return false;
     }
     review = parseObject(m_backend->sendFeeReviewJson());
-    if (review.value("requestId").toString() != id ||
+    const bool modeled = maximum.startsWith(QStringLiteral("buffer:"));
+    const bool quoteMatches =
+        review.value("limitChosenBy").toString() == (modeled ? QStringLiteral("network_buffer") : QStringLiteral("network_exact"))
+        && review.value("estimateUnavailable") == QJsonValue(false)
+        && (modeled ? review.value("bufferPercent").toString() == maximum.mid(7)
+                    : review.value("maxCharge").toString() == maximum)
+        && !nativeAmountHex(review.value("maxCharge").toString()).isEmpty()
+        && !review.value("quoteNonce").toString().isEmpty()
+        && !review.value("quoteZone").toString().isEmpty();
+    qulonglong verifiedHeight = 0;
+    if (!canonicalFeeHeight(review.value("height"), verifiedHeight) || !quoteMatches || review.value("requestId").toString() != id ||
         review.value("kind").toString() != QStringLiteral("public") ||
         review.value("payer").toString().isEmpty() ||
         (!expectedPayer.isEmpty() && review.value("payer").toString() != expectedPayer) ||
-        review.value("maxCharge").toString() != maximum ||
-        review.value("tip").toString() != QStringLiteral("0") ||
-        review.value("estimateUnavailable") != QJsonValue(true) ||
-        review.value("limitChosenBy").toString() != QStringLiteral("user") ||
-        review.contains(QStringLiteral("feeAtHead"))) {
+        review.value("tip").toString() != QStringLiteral("0")) {
         failure = fail(kRefused, QStringLiteral("unsigned_review_refused"), {{"requestId", id}});
         return false;
     }

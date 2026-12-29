@@ -1,95 +1,189 @@
 # Fungible tokens
 
-Field shows fungible-token balances for public accounts and, from verified
-synchronized private state, for private accounts. It does not sign or submit
-token transactions in this release.
+Field tracks public and synchronized private fungible-token holdings, and
+uses typed, wallet-reviewed operations in a single Field-owned Rust session
+using unchanged official LEZ 0.4.1 WalletCore (`3478211`). These are distinct from native TestToken payments.
 
-## What works
+## Using tokens
 
-- **Add token.** From Assets, enter a token definition address. The core
-  reads the definition, its program and the account's holding from the
-  verified zone (`wallet_discover_token`). It accepts only the selected
-  account of this wallet.
-- **Private holdings.** For a private account the holding is read with
-  LEZ Core `get_account_private` only while the private state is synchronized
-  (no incomplete sync, within 2 blocks of the tip), checked before and after
-  the read; otherwise the core refuses with `private_sync_stale` and no
-  number is shown. Results carry `accountKind` and `holdingSource`
-  (`private_state_synced` or `public_state`); the interface labels a private
-  holding as read from synchronized private state, and the backend refuses a
-  reply whose source does not match the account kind. A private holding is
-  read-only: the transfer preflight refuses any account that is not public.
-- **Tracked tokens.** Tracked tokens are saved per wallet and per account.
-  Each entry records the zone it was found in, and is shown only while the
-  core reports that same verified zone.
-- **Balances.** A number appears only for a trusted token program and an
-  initialized holding, so `0` means a verified zero. Every other case shows a
-  reason instead of a number:
-  - no holding for this account;
-  - the account holds a different token;
-  - the holding could not be verified;
-  - untrusted program;
-  - unavailable (a failed or inconsistent read).
-- **Offline planning.** The holding initialization and transfer plans, the
-  transfer preflight (`wallet_preflight_token_transfer`) and their codecs are
-  covered by tests. They never reach the journal, signing or submission:
-  `previewSupported` and `executionSupported` are always `false`, and there is
-  no token transaction kind.
+1. Select an owned account using the account-name dropdown above the
+   dashboard. In the **Assets** panel choose **+ Add token**. Paste the token
+   definition address (Base58 or 64 hexadecimal characters), then **Inspect**.
+   Field reads the definition, program and relevant holdings in the verified
+   zone. Tracking an initialized holding is local and has no network fee.
+2. When no holding exists, initialize it through explicit wallet review.
+   Initialization creates an empty holding, not a mint or a transfer. Public
+   accounts use a token-specific associated holding; private accounts use a
+   direct private holding. A private account can initialize only one token
+   definition permanently, even if its balance later becomes zero. Create a
+   separate private account to hold another token privately. Declining before
+   submission does not bind the account.
+3. For initialized holdings, select Send and choose a public or private
+   recipient. The user-facing flow covers seven journeys, independent of the public holding type:
+   public→public, public→owned-private, private→owned-private, private→owned-public,
+   private→foreign-public, public→foreign-private and private→foreign-private.
+   Public and owned-private destinations require an initialized matching holding;
+   an external private destination needs the token-specific receive request below.
+4. Review the exact asset, raw units, destination, fee payer and program
+   evidence before approving. Native TestToken pays network fees, not the
+   fungible token. Public fees have an approved maximum; private fees use a
+   reserve, not an enforceable maximum. Approved private execution may claim pending
+   native fee credits in a bounded batch; review discloses this effect.
+   Gas details are secondary to the fee. No signing before approval and no
+   automatic resubmission.
 
-## Trusted token programs
+Private holdings require synchronized state checked before and after the read.
+An initialized, verified zero is different from a missing or unverifiable
+holding. A failed or stale read must not become a displayed zero.
 
-A program is trusted only when `token-programs.json` lists it. That file sits
-in the module's instance directory. It must be a regular file owned by the
-current user, with mode `0600` or stricter. Its format:
+## Public multi-token holdings
 
-```json
-{"version": 1, "deployments": [
-  {"zoneId": "<64 hex>", "programId": "<64 hex>",
-   "loaderHeader": "<132 hex>", "abi": "actor_v04"}]}
-```
+The official associated token account (ATA) program derives a separate public
+holding for each `(token program, public owner, token definition)` tuple.
+Existing direct public holdings remain accessible without migration or a
+signature from a derived holding. New public token holdings are initialized
+through the ATA program and explicitly approved by the public owner/fee payer.
+Holding creation is not funding. A verified initialized zero is different
+from an unavailable holding. Inspection and tracking do not initialize one.
 
-If the file is missing or malformed, no program is trusted. Balances from an
-untrusted program are never displayed.
+Use the same Send and Receive flow as for direct holdings. The recipient can
+provide the actual public token holding address; another wallet can pay into
+that address using the ordinary token program. If a public owner address is
+provided, Field can resolve the token-specific associated holding only after
+verifying ordinary public signing authority for that owner (wallet-owned
+initial key or protected authenticated signing history on the configured
+chain). If owner authority cannot be established, ask the recipient to share
+the actual initialized holding address instead. Field never derives a nested
+holding from an already supplied exact holding address. Owner and recipient
+holding are distinguished in review. An
+existing direct holding is not automatically moved, merged or replaced. When
+more than one holding is available, choose the relevant one in Send; exact
+holding addresses and amounts remain available in Advanced details. Receive
+copies the actual chosen holding address for the token rather than an address
+that could receive the wrong definition. Both owner and derived holding can
+be public; ATA is not used for genuinely private holdings.
 
-## Why sends stay disabled
+Both the canonical token and ATA programs are mutable on official Testnet.
+The ATA program is the deployed `CvZx4rWpfZ4hFsoUxsDNzH7ZN9R4xX8hgzdyegMoGMeQ`
+with image `0506eb887d8a4c2bc137ab322e98b7f5c03f24a0582ea4de62b88fc099004465`.
+The exact deployed artifact was read and matched to the recorded image at
+block 31469. Independent builds from `1a549ea9` reproduced the exact live
+ELF (194,760 bytes, SHA-256
+`f31e06c9318a556c91ab21e72bc8f38c8047001d60d2c2843af75d68f12247d9`) and
+image; a clean second build was byte-identical. Source matching is not
+publisher registration or a code audit. Mutable code may change after review. For ATA-funded private
+proof operations only the token image can be settlement-bound; the public
+ATA root is not. Foreign-private receipt delivery remains asynchronous and
+may become unclaimable after an upgrade. Explicit review of the relevant risk
+and actual holding, amount and fee is required. No automatic resubmission or
+mainnet mutable exception. All seven user-facing journeys passed in ordinary testnet packages at signed checkpoints, including both foreign-private sends and exact Inbox claims; final frozen-package acceptance remains separate. See the [canonical acceptance matrix](RELEASE_CAPABILITIES.md#fungible-token-acceptance-official-testnet-ordinary-basecamp).
 
-There are two separate blockers. Neither one makes the path impossible; the
-path is untested on official Core.
+## Receiving fungible tokens in another private wallet
 
-- **Token program provenance (needs live read-only verification).** LEZ
-  `3478211` builds in no fungible-token program; its built-in programs are
-  bridge, clock, fee, sequencer_stake and system_upgrader. The token program
-  from `logos-blockchain/lez-programs` `1a549ea9` is merged and deployed on
-  LEZ v0.4.1. Its program loader header is mutable, so the live deployment
-  must be checked read-only before Field records it.
-- **Core authorization (official Core 0.8.1).** The API is there:
-  `send_generic_public_transaction` and `send_program_deployment_transaction`.
-  But 0.8.1 builds account mentions without the `authorizes` flag, so the
-  wallet strips the holder's authorization and signature. A token transfer
-  needs the holder's authorization, so it would revert in simulation. Upstream
-  fixed this in `logos-execution-zone-module` `c4a403de` (PR #90), which is
-  not in 0.8.1. The current testnet needs an official, compatible backport on
-  Core 0.8.1 / LEZ `3478211`; Core 0.8.2 has no signed catalog package and
-  pins LEZ `149cb75`, which breaks key derivation, proofs and storage.
+For the exact canonical testnet token deployment, a regular private account
+can prepare a token-specific receive request by initializing a fresh empty
+holding for the selected token with an explicitly reviewed owned public
+native fee payer. This legacy receive-evidence path requires an unused
+private account whose synchronized actor list is empty and nonce is zero;
+a funded or spent account is not eligible even if its balance is zero.
+The existing private-funded initialization for owned transfers remains
+available on such an account. The receive-link setup names the public
+fee payer's saved draft. The user can choose Continue to switch to that
+public account through the ordinary account picker transition and open
+the exact verified draft, or Close and open its Drafts manually. The
+review names the private holding owner separately from the public fee
+payer (fee only); nothing is approved or submitted by this continuation.
+Initialization writes an empty holding, not a mint.
+After exact successful receipt and synchronized state verification, Field can
+store and share the versioned request through normal Receive. For an existing holding without captured metadata, Field may recover only exact compatible initialization evidence from verified history. If that evidence cannot be established, a new eligible private holding is required; a current balance alone never substitutes for historical proof.
 
-The candidate's live transfer acceptance ran on a non-official Core build.
-Sends need two things: the deployed program verified read-only on the live
-zone and recorded for it; and an official Core 0.8.1-compatible build with
-the authorization fix. Then the transfer path must be proven end to end: explicit
-approval, an applied transfer, and a matching sender debit, recipient credit
-and fee.
+The request contains public receive keys and historical initialization
+evidence, not secret keys or the current balance. Public-source token transfer
+messages disclose the recipient account ID and amount on-chain, including an
+owned-private recipient; the private balance itself is not exposed. Sharing it links the
+recipient account to its initialization commitment, transaction and public
+fee payer. Share only with the intended payer; it is not an anonymous invoice.
+The sender verifies the zone/program/image/definition, exact key-derived
+account, committed zero-token initialization, receipt, coherent block history
+and current header before review and dispatch. A historical commitment proves
+initialization, not that its note is currently unspent. The program's
+unchanged holding-definition invariant and verified history are the basis
+for this narrow readiness check. The configured sequencer is trusted: the
+pinned LEZ block header does not expose an authenticated commitment root
+or independent finality proof. Field verifies exact initialization transaction
+and receipt, contiguous observed history and the current same-head state;
+it does not claim trustless membership. Long checks are bounded per call
+and resume from a revalidated, wallet-session-scoped checkpoint. A partial
+check never authorizes a send.
 
-See [OFFICIAL_CORE_BLOCKERS.md](OFFICIAL_CORE_BLOCKERS.md).
+Public-source delivery is clear; private-source delivery is sealed and binds
+the disclosed program image during sender settlement. Both are asynchronous:
+the sender may debit before the recipient claims. The mutable deployer could
+change code after sending but before claiming, stranding tokens without an
+automatic refund. The user acknowledges this risk explicitly for this exact
+testnet deployment. There is no generic mutable or mainnet exception.
 
-## Transfer preview and receipts
+The receiving wallet reviews and claims an exact authenticated pending
+publication in Inbox using an owned public native fee payer and a fresh cap.
+The exact Rust PendingMessage object and its commitment are bound to the
+proof; mutable or replaced positions cannot silently substitute another
+program or receipt. A second claim is refused; an uncertain status must
+be checked, never resent. Sender receipt success is distinct from a verified
+recipient credit. Both public-to-foreign-private and private-to-foreign-private delivery and exact recipient claims passed ordinary-package proof-enabled live acceptance.
 
-A token Send review shows the effect in plain terms: asset name and
-definition ID, the raw amount, the recipient, the program ID and whether that
-program is verified for the zone. It also says token writes are unavailable
-on official Core 0.8.1. A preview is not a transaction.
+## Testnet program trust and upgrade risk
 
-Receipt semantics shared by native and token transfers: **submitted** means
-the sequencer accepted the transaction hash; **included** means it was seen
-in a block, not that its effect succeeded. For a payment to another wallet's
-private account, neither means the recipient received it: the recipient's
-wallet must receive the pending message, which official Core 0.8.1 cannot do.
+For the canonical official testnet deployment, Field pins the exact zone,
+program, loader header, image, program segments, ELF digest and reference
+IDL. The program from `logos-blockchain/lez-programs` was independently
+rebuilt from `1a549ea9` byte for byte (225,476 bytes; SHA-256
+`543b39e2c967ba5b92356933c9e9864e4315e4f19fb177b72491e2d2a597d313`).
+The live program was read-only checked at block 31317; its header was mutable
+and no deployer registry entry was present. Known examples are TKNA and TKNB;
+their raw units must not be interpreted using native TestToken precision.
+
+For this exact deployment on the official testnet only, the normal review
+discloses the mutable, unregistered program and requires explicit user
+acknowledgment of upgrade risk. Source matching is not publisher verification.
+A direct public transaction is not settlement-bound to the observed program
+image: a deployer can replace the code after review, before settlement. A
+pre-dispatch recheck narrows but cannot eliminate that race. Private-side
+transfers carry an image claim, which settlement verifies; this distinction
+has disposable-chain evidence, not final proof-enabled acceptance.
+Unexpected zone, header, image, artifact or IDL changes refuse the known
+program path rather than silently trusting a new deployment.
+
+This exception does not enable arbitrary mutable programs, generic mutable
+calls or mainnet mutable execution. The alternate typed immutable path
+requires a fresh registered program and the compatible known artifact.
+Other explicitly configured headers may be used for read-only discovery;
+they do not by themselves authorize code execution.
+
+## SDK and evidence
+
+Apps can propose typed token transfers through the SDK and submit them to
+ordinary Field review. Private account access and proposal scopes remain
+explicit. Apps never sign or dispatch; private holding initialization is
+wallet-only. See [Provider](PROVIDER.md) and [C++ SDK](../sdk/cpp/README.md).
+
+Submitted means the sequencer accepted the hash; included does not mean
+successful execution. A verified receipt establishes the execution outcome
+and actual fee/gas where available; read back token balances to verify exact
+debits and credits. Unknown outcomes are never resent automatically.
+
+The typed public/owned-private routes and both external-private sender/independent recipient loops have disposable-chain evidence. DEV MODE skips proofs and is not official-testnet release acceptance. Ordinary testnet packages at signed checkpoints passed all seven transfer journeys, with supporting holding initialization and receive-link preparation evidence. The token-specific request and exact
+receipt model have focused adversarial tests. Final frozen-package, CI and catalog qualification remain separate from the recorded proof-enabled ordinary-package journey evidence. The standalone Core
+0.8.1 generic authorization limitation remains upstream; Field's adapter
+does not modify Core or LEZ. See [release capabilities](RELEASE_CAPABILITIES.md).
+
+
+### Durable attempt records
+
+Public-source admission nonces and private-source request attempts are reserved in
+owner-only append-only records before dispatch. A malformed, oversized,
+incomplete or unreadable marker or hash hint fails closed; neither recovery
+nor a new review deletes a marker or assumes no transaction was sent. A hash
+is a reconciliation hint, not evidence of application. This barrier addresses
+concurrent accidental resubmission and crash recovery; it does not protect
+against malicious processes with the same effective user ID, deletion,
+filesystem rollback or restoring an older wallet snapshot.

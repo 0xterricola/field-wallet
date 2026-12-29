@@ -13,8 +13,8 @@ using NativeTransport = field::provider::LogosTransport<LogosModules, logos::Cal
 using NativeClient = field::provider::Client<NativeTransport>;
 using Flow = field::testimonial::TestimonialFlow<NativeClient>;
 
-// Testnet v1 zone the Testimonial program is deployed in. Field refuses a
-// program call unless the open wallet is bound to the zone the app names.
+// The LEZ testnet zone the Testimonial V2 program is deployed in. Field refuses
+// a program call unless the open wallet is bound to the zone the app names.
 const std::string kTestimonialZone(field::testimonial::kTestnetZoneId);
 
 } // namespace
@@ -35,7 +35,7 @@ Testimonial::Testimonial() = default;
 Testimonial::~Testimonial() = default;
 
 std::string Testimonial::name() const { return "testimonial"; }
-std::string Testimonial::version() const { return "0.1.0-sandbox"; }
+std::string Testimonial::version() const { return "0.2.0"; }
 
 template<typename Step>
 std::string Testimonial::run(Step step)
@@ -48,7 +48,17 @@ std::string Testimonial::run(Step step)
         {"stage", field::testimonial::stageName(impl_->flow.stage())},
         {"accounts", impl_->flow.accounts()},
         {"selectedAccount", impl_->flow.selectedAccount()},
-        {"requestId", impl_->flow.requestId()}};
+        {"requestId", impl_->flow.requestId()},
+        {"proposalBound", impl_->flow.proposalBound()},
+        {"connectionCheckRequired", impl_->flow.connectionCheckRequired()},
+        {"idlStatus", impl_->flow.idlStatus()},
+        {"recordVerified", impl_->flow.stage() == field::testimonial::Stage::Published && impl_->flow.publishedRecord().has_value()}};
+    if(out["recordVerified"]==true){
+        const auto& record=*impl_->flow.publishedRecord();
+        out["publishedRecord"]={{"text",record.text},
+            {"username",record.username?nlohmann::json(*record.username):nlohmann::json(nullptr)},
+            {"recovered",impl_->flow.publicationRecovered()}};
+    }
     if (!ok)
         out["error"] = impl_->flow.lastError();
     return out.dump();

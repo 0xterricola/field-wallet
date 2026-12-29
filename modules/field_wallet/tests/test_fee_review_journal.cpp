@@ -281,3 +281,31 @@ LOGOS_TEST(journal_v6_round_trips_and_rejects_tampered_user_maximums)
     LOGOS_ASSERT_TRUE(older.has_value());
     LOGOS_ASSERT_FALSE(older->find(id)->user_maximum_review.has_value());
 }
+
+LOGOS_TEST(initial_fee_check_phase_is_durable_but_confers_no_recovery)
+{
+    field::TransactionRequestStore store;
+    const auto id = walletRequest(store);
+    LOGOS_ASSERT_TRUE(store.beginExecution(id));
+    LOGOS_ASSERT_TRUE(store.markIndeterminate(id, "generic FFI error 99", true));
+    auto raw = json::parse(field::transactionStoreToJsonString(store));
+    auto loaded = field::transactionStoreFromJsonString(raw.dump());
+    LOGOS_ASSERT_TRUE(loaded.has_value());
+    LOGOS_ASSERT_TRUE(loaded->find(id)->initial_fee_check_unverified);
+    LOGOS_ASSERT_TRUE(loaded->find(id)->status == field::TransactionRequestStatus::Indeterminate);
+    LOGOS_ASSERT_FALSE(loaded->cancelWalletPending(id));
+    LOGOS_ASSERT_FALSE(loaded->beginExecution(id));
+    LOGOS_ASSERT_FALSE(field::pollableTxHash(*loaded->find(id)).has_value());
+    raw["requests"][0].erase("initialFeeCheckUnverified");
+    loaded = field::transactionStoreFromJsonString(raw.dump());
+    LOGOS_ASSERT_TRUE(loaded.has_value());
+    LOGOS_ASSERT_FALSE(loaded->find(id)->initial_fee_check_unverified);
+    raw["requests"][0]["initialFeeCheckUnverified"] = "true";
+    LOGOS_ASSERT_FALSE(field::transactionStoreFromJsonString(raw.dump()).has_value());
+    const auto hashed = walletRequest(store);
+    const auto hash = std::string(64, 'c');
+    LOGOS_ASSERT_TRUE(store.beginExecution(hashed));
+    LOGOS_ASSERT_TRUE(store.markIndeterminate(hashed, json{{"tx_hash", hash}}.dump(), true));
+    LOGOS_ASSERT_FALSE(store.find(hashed)->initial_fee_check_unverified);
+    LOGOS_ASSERT_TRUE(field::pollableTxHash(*store.find(hashed)).has_value());
+}

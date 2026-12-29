@@ -1,16 +1,18 @@
-"""The embedded Testimonial ELF is the one the deployment record describes.
+"""Testimonial V2: the deployed, registered program and every place that names it agree.
 
-Offline; nothing is rebuilt. Checks that
-- modules/field_wallet/src/testimonial_reference_bytes.inc decodes to the user
-  ELF named in programs/testimonial/deployments/lez-testnet-v1/manifest.json
-  (SHA256 and size), and that splitting it in order gives the three on-chain
-  segment hashes;
-- the tracked guest sources and the build's Cargo.lock match the manifest and
-  its SHA256SUMS;
-- Field's built-in artifact record pins the same zone, program, loader, image,
-  ELF, segment accounts and manifest hash.
-This proves the pinned bytecode matches the record. It does not prove that the
-sources rebuild to it reproducibly; that needs an independent rebuild.
+Offline; nothing is rebuilt and no network is used. Checks that
+- the V2 guest sources, Cargo.lock and idl.json still hash to BUILD_RECEIPT.json
+  (the source the registry entry pins at commit 55c1042);
+- the deployment receipt (deployments/lez-testnet/RECEIPT.json) agrees with
+  the build: image id, lock hash, builder digest, binary and source root;
+- idl.json canonicalizes (RFC 8785) to the registered IDL: 808 bytes, the
+  registered sha256; the app's attached copy is exactly those bytes;
+- the Testimonial app binds the registered program and zone, and the app's,
+  guest's and IDL's submission identifier is SHA-256 of the LP-0021 string;
+- Field's registry test fixture names the same program, image and IDL;
+- no V1 program, deployment or reference material remains.
+This checks consistency with the saved independent canonical verifier result.
+It does not itself run a rebuild or attempt direct Storage retrieval.
 """
 import hashlib
 import json
@@ -19,14 +21,13 @@ import re
 import unittest
 
 ROOT = Path(__file__).resolve().parents[3]
-DEPLOY = ROOT / "programs/testimonial/deployments/lez-testnet-v1"
+V2 = ROOT / "programs/testimonial-v2"
+APP = ROOT / "sdk/cpp/examples/testimonial-demo/src"
+B58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
 
 
 def sha(data):
     return hashlib.sha256(data).hexdigest()
-
-
-B58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
 
 
 def b58hex(text):
@@ -36,113 +37,118 @@ def b58hex(text):
     return n.to_bytes(32, "big").hex()
 
 
-class TestimonialProvenanceTests(unittest.TestCase):
+def jcs(value):
+    """RFC 8785 for an IDL (integers and strings only), as lezreg's jcs.rs."""
+    if isinstance(value, dict):
+        keys = sorted(value, key=lambda k: k.encode("utf-16-be"))
+        return "{" + ",".join(json.dumps(k, ensure_ascii=False) + ":" + jcs(value[k]) for k in keys) + "}"
+    if isinstance(value, list):
+        return "[" + ",".join(jcs(v) for v in value) + "]"
+    if isinstance(value, float):
+        raise ValueError("non-integer number")
+    return json.dumps(value, ensure_ascii=False)
+
+
+class TestimonialV2ProvenanceTests(unittest.TestCase):
     def setUp(self):
-        self.manifest = json.loads((DEPLOY / "manifest.json").read_text())
-        inc = (ROOT / "modules/field_wallet/src/testimonial_reference_bytes.inc").read_text()
-        self.elf = bytes(int(x, 16) for x in re.findall(r"0x([0-9a-fA-F]{2})", inc))
+        self.build = json.loads((V2 / "BUILD_RECEIPT.json").read_text())
+        self.receipt = json.loads((V2 / "deployments/lez-testnet/RECEIPT.json").read_text())
+        self.canonical = jcs(json.loads((V2 / "idl.json").read_text())).encode()
 
-    def test_embedded_elf_is_the_recorded_user_elf(self):
-        program = self.manifest["program"]
-        self.assertEqual(len(self.elf), program["user_elf_size_bytes"])
-        self.assertEqual(sha(self.elf), program["user_elf_sha256"])
-        self.assertEqual(self.manifest["artifacts"]["artifacts/field_testimonial.user.elf"]["sha256"],
-                         program["user_elf_sha256"])
+    def test_sources_match_the_build_receipt(self):
+        for name, digest in self.build["source"].items():
+            self.assertEqual(sha((V2 / name).read_bytes()), digest, name)
+        self.assertEqual(self.build["artifacts"]["Cargo.lock"]["sha256"],
+                         sha((V2 / "Cargo.lock").read_bytes()))
 
-    def test_segments_are_the_embedded_elf_in_order(self):
-        offset = 0
-        for segment in sorted(self.manifest["program"]["segments"], key=lambda s: s["index"]):
-            chunk = self.elf[offset:offset + segment["size_bytes"]]
-            offset += segment["size_bytes"]
-            self.assertEqual(sha(chunk), segment["sha256"], segment["index"])
-        self.assertEqual(offset, len(self.elf))
+    def test_receipt_matches_the_build_and_the_registered_identity(self):
+        r, b = self.receipt, self.build
+        reg = r["registry"]
+        self.assertEqual(r["program"]["id"], "6styXkgQQfpLAMsdXUheLntaMGvmbMRSjVv7SmLB5d23")
+        self.assertEqual(r["program"]["idHex"], b58hex(r["program"]["id"]))
+        self.assertEqual(reg["program"], "6yM4pBfzJfKFXGzrnUF4GPurGfCnVDYRJfdnCqDLGiCP")
+        self.assertEqual(reg["programHex"], b58hex(reg["program"]))
+        self.assertEqual(r["program"]["imageId"], b["imageId"])
+        self.assertTrue(r["program"]["immutable"])
+        self.assertEqual((reg["entryKind"], reg["revision"], reg["freshness"]), ("deployer", 2, "fresh"))
+        self.assertEqual(reg["source"], {"repo": "https://github.com/0xterricola/field-wallet",
+            "commit": "55c1042514e3f89b76aebdd8a760368fd24259d3", "dockerRoot": "programs/testimonial-v2",
+            "archive": None})
+        self.assertEqual(reg["build"]["lock_sha256"], b["source"]["Cargo.lock"])
+        self.assertIn(reg["build"]["image_digest"], b["build"]["baseImage"])
+        self.assertEqual(reg["build"]["binary"], "field_testimonial_v2")
+        self.assertEqual(r["deployment"]["tx"],
+                         "c3d169f6797f11c6abec5710da259340fb73a47260d904dad59e40f47b83e5f4")
+        self.assertEqual(r["deployment"]["block"], 28064)
+        # Saved evidence includes a canonical rebuild at revision 1 and direct Storage retrieval.
+        ev = r["evidence"]
+        repro = ev["canonicalReproduction"]
+        self.assertEqual(repro["status"], "reproduced")
+        evidence = repro["verification"]
+        canonical_bytes = (V2 / "deployments/lez-testnet/CANONICAL_VERIFICATION.json").read_bytes()
+        self.assertEqual(evidence["receipt"], "CANONICAL_VERIFICATION.json")
+        self.assertEqual(sha(canonical_bytes), evidence["sha256"])
+        canonical = json.loads(canonical_bytes)
+        self.assertEqual(canonical["verdict"], "Match")
+        self.assertEqual(canonical["revision"], 1)
+        self.assertEqual(reg["authorLabel"], "lns:terricola")
+        self.assertFalse(reg["authorLabelProven"])
+        self.assertTrue(r["publisherLabelUpdate"]["imageSourceAndIdlUnchanged"])
+        self.assertTrue(canonical["network_denied"])
+        self.assertFalse(canonical["offline"])
+        for key in ("claimed", "live", "rebuilt"):
+            self.assertEqual(canonical[key], r["program"]["imageId"])
+        self.assertEqual(evidence["rebuiltUserElfSha256"],
+                         b["artifacts"]["field_testimonial_v2.user.elf"]["sha256"])
+        self.assertTrue(evidence["recordedSourceFileHashesMatch"])
+        self.assertTrue(ev["idlRetrieval"]["storage"].startswith("verified:"))
+        storage = ev["storageRetrieval"]
+        self.assertEqual((storage["cid"], storage["sha256"], storage["size"]),
+                         (reg["idl"]["cid"], reg["idl"]["sha256"], 808))
+        self.assertFalse(storage["gitFallback"])
+        self.assertEqual(reg["idl"]["retrievedFrom"], "git")
+        # No account addresses of the deployer in the repository.
+        self.assertNotIn("CWTKd6J6w6ktmKAqFrcmPWqJgDtkt99f3gKnN4pfPsRt",
+                         (V2 / "deployments/lez-testnet/RECEIPT.json").read_text())
 
-    def test_sources_and_lock_match_the_record(self):
-        artifacts = self.manifest["artifacts"]
-        tracked = {
-            "artifacts/field_testimonial.rs": ROOT / "programs/testimonial/field_testimonial.rs",
-            "artifacts/protocol.rs": ROOT / "programs/testimonial/protocol.rs",
-        }
-        for name in ("upstream-Cargo.lock", "upstream-revision.txt",
-                     "builder-provenance.txt", "cargo-build-config.toml"):
-            tracked["artifacts/" + name] = DEPLOY / "artifacts" / name
-        for name, path in tracked.items():
-            self.assertEqual(sha(path.read_bytes()), artifacts[name]["sha256"], name)
-        self.assertEqual(sha((DEPLOY / "manifest.json").read_bytes()),
-                         "745faa25fbef586836a8de2588e7df0ac949460cd1606fdd6305c93d8635373b")
-        sums = dict(reversed(line.split("  ", 1)) for line in (DEPLOY / "SHA256SUMS").read_text().splitlines())
-        for path in sorted(DEPLOY.rglob("*")):
-            rel = str(path.relative_to(DEPLOY))
-            if path.is_file() and rel in sums:
-                self.assertEqual(sha(path.read_bytes()), sums[rel], rel)
-        self.assertEqual((DEPLOY / "artifacts/upstream-revision.txt").read_text().strip(),
-                         self.manifest["source"]["upstream_revision"])
+    def test_registered_idl_is_the_canonical_idl(self):
+        idl = self.receipt["registry"]["idl"]
+        self.assertEqual(len(self.canonical), 808)
+        self.assertEqual((idl["sha256"], idl["size"]), (sha(self.canonical), 808))
+        self.assertEqual(idl["sha256"], "5900a0d8d26da5fa0df757cbcef70489dc273fe8e70de3fed5236d2ab8d271eb")
+        self.assertEqual((idl["format"], idl["status"]), ("spel-v2", "ok"))
+        app = (APP / "testimonial_idl.hpp").read_text()
+        embedded = re.search(r'kRegisteredIdl =\s*R"~\((.*?)\)~";', app, re.S).group(1)
+        self.assertEqual(embedded.encode(), self.canonical)
+        self.assertIn(idl["sha256"], app)
 
-    def test_field_pins_the_same_deployment(self):
-        record = (ROOT / "modules/field_wallet/src/builtin_program_artifacts.h").read_text()
-        program = self.manifest["program"]
-        hexes = re.findall(r'"([0-9a-f]{64})"', record)
-        segments = [b58hex(s["account"]) for s in sorted(program["segments"], key=lambda s: s["index"])]
-        zone, prog, loader, image, elf = hexes[3:8]   # after the three segment accounts
-        self.assertEqual(hexes[:3], segments)
-        self.assertEqual(zone, self.manifest["network"]["zone_id"])
-        self.assertEqual(prog, b58hex(program["account"]))
-        self.assertEqual(loader, b58hex(program["loader_account"]))
-        self.assertEqual(image, program["image_id"])
-        self.assertEqual(elf, program["user_elf_sha256"])
-        self.assertIn(str(program["user_elf_size_bytes"]) + ",", record)
-        self.assertIn(sha((DEPLOY / "manifest.json").read_bytes()), record)
+    def test_app_binds_the_registered_program_and_submission(self):
+        enc = (APP / "testimonial_encoding.hpp").read_text()
+        self.assertIn(f'"{self.receipt["program"]["idHex"]}"', enc)
+        self.assertIn(f'"{self.receipt["zoneId"]}"', enc)
+        submission = hashlib.sha256(b"LP-0021:github.com/0xterricola/field-wallet").digest()
+        def array(text, name):
+            body = re.search(name + r"[^{=]*(?:\{|=\s*\[)([^}\]]*)[}\]]", text).group(1)
+            return bytes(int(x, 16) for x in re.findall(r"0x([0-9a-f]{2})", body))
+        self.assertEqual(array(enc, "kSubmissionId"), submission)
+        self.assertEqual(array((V2 / "protocol.rs").read_text(), "SUBMISSION_ID"), submission)
+        self.assertIn('"tag": 2', (V2 / "idl.json").read_text())
 
-    def test_recorded_rebuild_receipt_matches_the_deployment_and_the_pin(self):
-        """The 2026-12-21 no-cache rebuild receipt: consistent with the deployment
-        record, sanitized, and pinned in builtin_program_artifacts.h. Offline, no rebuild."""
-        rdir = DEPLOY / "reproduction/2026-12-21-nocache"
-        for line in (rdir / "SHA256SUMS").read_text().splitlines():
-            digest, name = line.split()
-            self.assertEqual(sha((rdir / name).read_bytes()), digest, name)
-        receipt = json.loads((rdir / "receipt.json").read_text())
-        art = self.manifest["artifacts"]
-        out = receipt["outputs"]
-        self.assertEqual(receipt["result"], "match")
-        self.assertEqual(out["r0bf"]["sha256"], art["artifacts/field_testimonial.bin"]["sha256"])
-        self.assertEqual(out["r0bf"]["size_bytes"], art["artifacts/field_testimonial.bin"]["size_bytes"])
-        self.assertEqual(out["user_elf"]["sha256"], sha(self.elf))
-        self.assertEqual(out["user_elf"]["size_bytes"], len(self.elf))
-        self.assertEqual(out["kernel_elf"]["sha256"], art["artifacts/field_testimonial.kernel.elf"]["sha256"])
-        self.assertEqual(out["kernel_elf"]["size_bytes"], art["artifacts/field_testimonial.kernel.elf"]["size_bytes"])
-        # header + user ELF + kernel ELF account for every R0BF byte
-        self.assertEqual(32 + out["user_elf"]["size_bytes"] + out["kernel_elf"]["size_bytes"], out["r0bf"]["size_bytes"])
-        self.assertEqual(out["image_id"], self.manifest["program"]["image_id"])
-        src = receipt["source"]
-        for name, digest in src["guest"].items():
-            self.assertEqual(sha((ROOT / "programs/testimonial" / name).read_bytes()), digest, name)
-        self.assertEqual(src["upstream_cargo_lock_sha256"], sha((DEPLOY / "artifacts/upstream-Cargo.lock").read_bytes()))
-        self.assertEqual(src["cargo_build_config_sha256"], sha((DEPLOY / "artifacts/cargo-build-config.toml").read_bytes()))
-        self.assertEqual(src["lez_revision"], (DEPLOY / "artifacts/upstream-revision.txt").read_text().strip())
-        self.assertTrue(receipt["builder"]["docker_no_cache"])
-        # Sanitized log: no home directory, no colour codes, and it ends in the recorded result.
-        log = (rdir / "build.log").read_text()
-        self.assertEqual(sha(log.encode()), receipt["log"]["sha256"])
-        self.assertNotIn("/Users/", log)
-        self.assertNotIn("/home/", log)
-        self.assertNotIn("\x1b", log)
-        self.assertIn("ImageID: " + out["image_id"], log)
-        self.assertIn(out["r0bf"]["sha256"] + "  field_testimonial.bin", log)
-        self.assertTrue(log.rstrip().endswith("FINISH rc=0"))
-        # The app pins exactly this receipt and these outputs.
-        pins = (ROOT / "modules/field_wallet/src/builtin_program_artifacts.h").read_text()
-        record = pins[pins.index("kTestimonialV1RecordedRebuild{"):]
-        record = record[:record.index("};")]
-        for value in (sha((rdir / "receipt.json").read_bytes()), out["r0bf"]["sha256"],
-                      out["user_elf"]["sha256"], out["image_id"], src["lez_revision"],
-                      receipt["builder"]["local_image_id"]):
-            self.assertIn('"%s"' % value, record)
+    def test_field_fixture_names_the_same_entry(self):
+        fixture = (ROOT / "modules/field_wallet/tests/test_program_registry.cpp").read_text()
+        for value in (self.receipt["program"]["idHex"], self.receipt["program"]["imageId"],
+                      self.receipt["registry"]["idl"]["sha256"], self.receipt["registry"]["source"]["commit"],
+                      self.receipt["registry"]["build"]["lock_sha256"]):
+            self.assertIn(value, fixture)
 
-    def test_no_binaries_or_secrets_in_the_record(self):
-        for path in DEPLOY.rglob("*"):
-            if path.is_file():
-                self.assertNotIn(path.suffix, {".elf", ".bin", ".jwk", ".pem", ".key"}, path)
-                self.assertNotIn(path.name, {"storage.json", "password"}, path)
+    def test_no_v1_material_remains(self):
+        for gone in ("programs/testimonial", "sdk/cpp/examples/testimonial-demo/reference",
+                     "sdk/cpp/examples/testimonial-demo/src/testimonial_v2_encoding.hpp"):
+            self.assertFalse((ROOT / gone).exists(), gone)
+        v1_program = "7977543bb29c3b2fe7c6b89b4968c88b82a4e741af72cc874af47cc09ec45779"
+        for path in list((ROOT / "modules").rglob("*")) + list((ROOT / "sdk").rglob("*")):
+            if path.is_file() and path.suffix in {".h", ".hpp", ".cpp", ".qml", ".md", ".json", ".nix"}:
+                self.assertNotIn(v1_program, path.read_text(errors="ignore"), path)
 
 
 if __name__ == "__main__":

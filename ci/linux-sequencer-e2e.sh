@@ -10,7 +10,7 @@
 #
 # `build` (used by .github/workflows/field-linux-sequencer-e2e.yml, which never names the
 # devnet build itself):
-#   - builds the devnet CLI for x86_64-linux and smoke-tests its host with a closed wallet;
+#   - builds the devnet-all-routes CLI for x86_64-linux and smoke-tests its host with a closed wallet;
 #   - fetches official LEZ at the pin and builds its standalone sequencer and wallet CLI
 #     inside that commit's own core build environment;
 #   - builds r0vm, the RISC Zero executor the sequencer runs programs in (see below);
@@ -30,7 +30,7 @@
 # resets the environment. RISC0_DEV_MODE and RISC0_EXECUTOR are refused, never set.
 #
 # Inputs:
-#   --cli-devnet  field_wallet_ui#cli-devnet for x86_64-linux (official lez_core 6f12c25,
+#   --cli-devnet  field_wallet_ui#cli-devnet-all-routes for x86_64-linux (official lez_core 6f12c25,
 #                 LEZ 3478211, devnet Field Core). scripts/demo/cli-devnet-demo.py checks its
 #                 markers and pins.
 #   --lez-src     official LEZ checkout at exactly 347821138182b9daf09b5a8472ef003d959f51b2
@@ -109,11 +109,12 @@ if [ "${1:-}" = build ]; then
   [ ! -e "$BUILD" ] || die "BUILD_DIR must not exist"
   mkdir -p "$BUILD"; BUILD="$(cd "$BUILD" && pwd)"
   NIX_FLAGS=(--no-update-lock-file --no-write-lock-file --accept-flake-config)
-  say "devnet CLI for x86_64-linux (official lez_core $CORE_PIN, LEZ $LEZ_PIN)"
+  say "devnet-all-routes CLI for x86_64-linux (official lez_core $CORE_PIN, LEZ $LEZ_PIN)"
   cli="$(nix build "${NIX_FLAGS[@]}" -L --no-link --print-out-paths \
-    "path:$REPO?dir=modules/field_wallet_ui#cli-devnet" \
+    "path:$REPO?dir=modules/field_wallet_ui#cli-devnet-all-routes" \
     --override-input field_wallet "path:$REPO?dir=modules/field_wallet")"
   [ "$(cat "$cli/share/FIELD_WALLET_LOCAL_DEVNET")" = devnet ] || die "devnet marker missing"
+  [ "$(cat "$cli/share/FIELD_WALLET_DEVNET_ALL_ROUTES")" = all-routes ] || die "devnet-all-routes marker missing"
   say "smoke test: closed-wallet status, no fixture, no network"
   smoke="$(mktemp -d "$BUILD/smoke.XXXXXX")"; mkdir -m 700 "$smoke/home" "$smoke/session"
   rc=0

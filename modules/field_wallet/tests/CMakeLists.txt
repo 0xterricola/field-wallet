@@ -2,6 +2,9 @@ cmake_minimum_required(VERSION 3.14)
 project(FieldWalletTests LANGUAGES CXX)
 
 include(LogosTest)
+if(DEFINED FIELD_PINNED_LEZ_INCLUDE)
+    include_directories("${FIELD_PINNED_LEZ_INCLUDE}" "${CMAKE_CURRENT_SOURCE_DIR}/../rust_session")
+endif()
 
 # The module source, embedded for test_entry_point_guards.cpp: every public
 # wallet/provider/approval entry point must refuse when the process may not
@@ -9,6 +12,13 @@ include(LogosTest)
 file(READ ${CMAKE_CURRENT_SOURCE_DIR}/../src/field_wallet_module.cpp FW_MODULE_SOURCE)
 file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/generated/fw_module_source.inc
      "R\"FWSRC(${FW_MODULE_SOURCE})FWSRC\"")
+file(READ ${CMAKE_CURRENT_SOURCE_DIR}/../src/official_lez_session.h FW_SESSION_SOURCE)
+file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/generated/fw_session_source.inc
+     "R\"FWSESSION(${FW_SESSION_SOURCE})FWSESSION\"")
+file(READ ${CMAKE_CURRENT_SOURCE_DIR}/../rust_session/src/session.rs FW_RUST_SESSION_SOURCE)
+file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/generated/fw_rust_session_source.inc
+     "R\"FWRUST(${FW_RUST_SESSION_SOURCE})FWRUST\"")
+
 
 logos_test(
     NAME field_wallet_tests
@@ -29,6 +39,10 @@ logos_test(
         test_token_definition_codec.cpp
         test_token_discovery.cpp
         test_token_offline_layer.cpp
+        token_associated_contract_standalone.cpp
+        token_associated_private_contract_standalone.cpp
+        token_foreign_private_contract_standalone.cpp
+        token_receive_verification_status_standalone.cpp
         test_owned_account.cpp
         test_public_initial_key.cpp
         test_account_readiness.cpp
@@ -47,6 +61,7 @@ logos_test(
         test_durable_file.cpp
         test_wallet_discovery.cpp
         test_process_lock.cpp
+        test_field_owned_wallet_scope.cpp
         test_entry_point_guards.cpp
         test_wallet_display.cpp
         test_account_persistence.cpp
@@ -63,10 +78,12 @@ logos_test(
         test_transaction_request_store.cpp
         test_transaction_state.cpp
         test_program_registry.cpp
+        test_program_idl_review.cpp
         test_execution_eligibility.cpp
         test_program_call_review.cpp
         test_execution_serialization.cpp
         test_public_fee_safety.cpp
+        test_native_fee_buffer.cpp
         test_private_source_transfers.cpp
         test_activity_reconciliation.cpp
         test_activity_persistence.cpp
@@ -81,6 +98,8 @@ logos_test(
     EXTRA_INCLUDES
         ../src
 )
+
+target_compile_definitions(field_wallet_tests PRIVATE FIELD_ATA_EMBEDDED_TESTS=1)
 
 target_include_directories(
     field_wallet_tests PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated)

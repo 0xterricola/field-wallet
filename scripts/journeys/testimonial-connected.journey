@@ -1,0 +1,67 @@
+# Run only on a fresh zero-funded synthetic wallet bound to official LEZ testnet.
+# No signing, submission, or real wallet. Connection/proposal/rejection are local.
+timeout 45000
+step Request least privilege
+click sidebar.app.testimonial_ui
+expectvisible connectButton
+click connectButton
+expectvisible checkConnectionButton
+click sidebar.app.field_wallet_ui
+wait 1600
+expectvisible activeWalletSelector
+click activeWalletSelector
+expectvisible connectedAppsButton
+click connectedAppsButton
+expectvisible connectionDialog
+expectvisible reviewConnectionRequestButton
+click reviewConnectionRequestButton
+expectvisible connectionRequestFooter
+expect approveConnectionButton :: this.enabled === false
+scrollto connectionAccountEligibilityNote
+expect connectionAccountEligibilityNote :: this.text.indexOf("Only public") === 0
+scrollto chooseConnectionAccountButton
+expect chooseConnectionAccountButton@1 :: this.text.indexOf("@ACCOUNT_SHORT@") >= 0
+click chooseConnectionAccountButton@1
+expect approveConnectionButton :: this.enabled === true
+click approveConnectionButton
+clicktext Done
+step Verify approved account and propose synthetic text
+click sidebar.app.testimonial_ui
+expectvisible checkConnectionButton
+click checkConnectionButton
+scrollto stageText
+expect stageText :: this.text.indexOf("Connected.") === 0
+expectvisible account_@ACCOUNT@
+click account_@ACCOUNT@
+scrollto textInput
+set textInput Isolated review journey
+scrollto usernameInput
+set usernameInput journey
+scrollto proposeButton
+expect proposeButton :: this.enabled === true
+click proposeButton
+scrollto stageText
+expect stageText :: this.text.indexOf("Proposed") === 0
+step Registry check and exact decoded content
+click sidebar.app.field_wallet_ui
+expect pendingProviderApprovalButton :: this.pending === true
+click pendingProviderApprovalButton
+expectvisible providerApprovalDialog
+expect providerApprovalHeader :: this.subtitle.indexOf("testimonial") >= 0
+expect programInstructionSizeLabel :: this.text === "80 instruction bytes"
+expectvisible approvalRejectButton
+expect approvalExecuteButton :: this.opacity < 0.5
+scrollto verifyProgramSourceButton
+expect verifyProgramSourceButton :: this.enabled === true
+click verifyProgramSourceButton
+scrollto programDecodedFieldsText
+expect programDecodedFieldsText :: this.text.indexOf("Isolated review journey") >= 0 && this.text.indexOf("journey") >= 0
+expect approvalExecuteButton :: this.opacity < 0.5
+step Reject without publishing
+click approvalRejectButton
+expectgone providerApprovalDialog
+click sidebar.app.testimonial_ui
+scrollto refreshStatusButton
+click refreshStatusButton
+scrollto stageText
+expect stageText :: this.text.indexOf("Rejected") === 0

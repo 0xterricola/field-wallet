@@ -55,6 +55,16 @@ struct MockWallet {
     }
 
 
+    std::string provider_get_public_token_balance(const std::string&,const std::string&,
+        const std::string&,const std::string&,MockCallError* error)
+    {
+        return invoke("token_balance", error);
+    }
+
+    std::string provider_get_public_token_holdings(const std::string&,const std::string&,const std::string&,const std::string&,MockCallError* error){
+        return invoke("token_holdings",error);
+    }
+
     std::string provider_get_balance(
         const std::string& accountId, MockCallError* error)
     {
@@ -70,6 +80,15 @@ struct MockWallet {
     {
         observedProgramCall = {account, zone, program, instruction};
         return invoke("program_call", error);
+    }
+    std::uint64_t observedIdlRequest = 0;
+    std::string observedIdlHex;
+    std::string provider_attach_program_idl(std::uint64_t id, const std::string& idl_hex,
+        MockCallError* error)
+    {
+        observedIdlRequest = id;
+        observedIdlHex = idl_hex;
+        return invoke("attach_program_idl", error);
     }
     std::string observedPendingProgram;
     std::string provider_get_my_pending_program_call(const std::string& program,
@@ -407,6 +426,147 @@ int main()
     before = wallet.calls;
     check(hasError(client.getPendingProgramCall("x"), ErrorKind::InvalidInput) &&
         wallet.calls == before, "invalid pending program ID not dispatched");
+
+    // The registered IDL: sent as exact bytes (lowercase hex) for one request;
+    // only an answer naming that request and a well-formed reference is accepted.
+    {
+        const std::string idl = "{\"version\":\"2\"}";
+        const std::string sha(64, 'a');
+        wallet.response = R"({"ok":true,"requestId":21,"idlSha256":")" + sha + R"(","idlSize":15})";
+        const auto attached = client.attachProgramIdl("21", idl);
+        const auto* value = std::get_if<ProgramIdlAttachment>(&attached);
+        check(value && value->requestId == "21" && value->idlSha256 == sha && value->idlSize == 15 &&
+              wallet.observedIdlRequest == 21 &&
+              wallet.observedIdlHex == "7b2276657273696f6e223a2232227d",
+              "registered IDL attached as exact bytes");
+        wallet.response = R"({"ok":true,"requestId":22,"idlSha256":")" + sha + R"(","idlSize":15})";
+        check(hasError(client.attachProgramIdl("21", idl), ErrorKind::InvalidResponse),
+              "an attachment for another request is not accepted");
+        wallet.response = R"({"ok":true,"requestId":21,"idlSha256":"zz","idlSize":15})";
+        check(hasError(client.attachProgramIdl("21", idl), ErrorKind::InvalidResponse),
+              "a malformed IDL reference is not accepted");
+        wallet.response = R"({"ok":false,"code":"program_idl_mismatch"})";
+        check(hasError(client.attachProgramIdl("21", idl), ErrorKind::WalletRefusal),
+              "a mismatched IDL is refused by Field");
+        before = wallet.calls;
+        check(hasError(client.attachProgramIdl("0", idl), ErrorKind::InvalidInput) &&
+              hasError(client.attachProgramIdl("21", ""), ErrorKind::InvalidInput) &&
+              hasError(client.attachProgramIdl("21", std::string(kProgramIdlMaxBytes + 1, ' ')),
+                       ErrorKind::InvalidInput) &&
+              wallet.calls == before, "invalid IDL attachments are not dispatched");
+    }
+
+    {
+        wallet.fail=false;
+        wallet.throwException=false;
+        const PublicToken t{std::string(64,'a'),std::string(64,'b'),std::string(64,'c'),std::string(64,'d')};
+        const std::string to(64,'e');
+        const auto calls=wallet.calls;
+        wallet.response=R"({"ok":true,"requestId":77})";
+        check(std::holds_alternative<PublicProgramProposal>(client.requestPublicTokenInitialization(t)) &&
+            wallet.observedProgramCall.instructionHex=="token-v1/"+t.definitionId+"/01"+t.definitionId,
+            "typed initialization binds definition");
+        check(std::holds_alternative<PublicProgramProposal>(client.requestPublicTokenTransfer(t,to,"75")) &&
+            wallet.observedProgramCall.instructionHex=="token-v1/"+t.definitionId+"/02"+to+"4b"+std::string(30,'0'),
+            "typed transfer binds amount and definition");
+        check(hasError(client.requestPublicTokenTransfer(t,to,"0"),ErrorKind::InvalidInput) &&
+            hasError(client.requestPublicTokenTransfer(t,t.accountId,"1"),ErrorKind::InvalidInput) &&
+            wallet.calls==calls+2,"no invalid proposal dispatch");
+        check(std::holds_alternative<PublicProgramProposal>(client.requestPublicTokenTransferToOwnedPrivate(t,to,"75"))&&
+            wallet.observedProgramCall.instructionHex=="token-owned-private-v1/"+t.definitionId+"/02"+to+"4b"+std::string(30,'0'),
+            "explicit private-destination route queues only");
+        check(hasError(client.requestPublicTokenTransferToOwnedPrivate(t,to,"0"),ErrorKind::InvalidInput)&&
+            hasError(client.requestPublicTokenTransferToOwnedPrivate(t,t.accountId,"1"),ErrorKind::InvalidInput)&&
+            wallet.calls==calls+3,"invalid private-destination proposal not sent");
+        const PrivateToken privateToken{t.accountId,t.zoneId,t.programId,t.definitionId};
+        check(std::holds_alternative<PublicProgramProposal>(client.requestPrivateTokenTransferToPublic(privateToken,to,"75"))&&
+            wallet.observedProgramCall.instructionHex=="token-private-to-public-v1/"+t.definitionId+"/02"+to+"4b"+std::string(30,'0'),
+            "typed private to public proposal");
+        check(std::holds_alternative<PublicProgramProposal>(client.requestPrivateTokenTransferToOwnedPrivate(privateToken,to,"75"))&&
+            wallet.observedProgramCall.instructionHex=="token-private-to-owned-private-v1/"+t.definitionId+"/02"+to+"4b"+std::string(30,'0'),
+            "typed private to owned private proposal");
+        check(hasError(client.requestPrivateTokenTransferToPublic(privateToken,to,"0"),ErrorKind::InvalidInput)&&
+            wallet.calls==calls+5,"invalid private source proposal not sent");
+        const std::string receiveRequest="field-token-receive:v1:"+std::string(1995,'A');
+        const PublicToken official{t.accountId,"52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb","d7938095a321baf0b3acfd5837434c0694e32afeb3a948f1725fe3215997d6c9",t.definitionId};
+        const PrivateToken officialPrivate{official.accountId,official.zoneId,official.programId,official.definitionId};
+        const auto beforeForeign=wallet.calls;
+        check(hasError(client.requestPublicTokenTransferToForeignPrivate(t,receiveRequest,"75"),ErrorKind::InvalidInput) &&
+            wallet.calls==beforeForeign,"wrong zone/program no dispatch");
+        check(std::holds_alternative<PublicProgramProposal>(client.requestPublicTokenTransferToForeignPrivate(official,receiveRequest,"75")) &&
+            wallet.observedProgramCall.instructionHex=="token-public-to-foreign-private-v1/"+t.definitionId+"/4b"+std::string(30,'0')+"/"+receiveRequest,
+            "foreign token public source proposal only");
+        check(std::holds_alternative<PublicProgramProposal>(client.requestPrivateTokenTransferToForeignPrivate(officialPrivate,receiveRequest,"75")) &&
+            wallet.observedProgramCall.instructionHex=="token-private-to-foreign-private-v1/"+t.definitionId+"/4b"+std::string(30,'0')+"/"+receiveRequest,
+            "foreign token private source proposal only");
+        auto badRequest=receiveRequest;badRequest.back()='B';
+        check(hasError(client.requestPublicTokenTransferToForeignPrivate(official,badRequest,"75"),ErrorKind::InvalidInput) &&
+            hasError(client.requestPrivateTokenTransferToForeignPrivate(officialPrivate,receiveRequest+"/","75"),ErrorKind::InvalidInput) &&
+            hasError(client.requestPrivateTokenTransferToForeignPrivate(officialPrivate,receiveRequest,"0"),ErrorKind::InvalidInput) &&
+            wallet.calls==beforeForeign+2,"invalid syntax rejected without proposal");
+        wallet.response="{}";
+        check(hasError(client.requestPrivateTokenTransferToPublic(privateToken,to,"7"),ErrorKind::UnknownOutcome)&&
+            wallet.calls==calls+8,"no private source retry on malformed response");
+        check(hasError(client.requestPublicTokenTransfer(t,to,"7"),ErrorKind::UnknownOutcome) &&
+            wallet.calls==calls+9,"no token retry on malformed response");
+        check(hasError(client.requestPublicTokenTransferToOwnedPrivate(t,to,"7"),ErrorKind::UnknownOutcome) &&
+            wallet.calls==calls+10,"no private-destination token retry on malformed response");
+        nlohmann::json reply={{"ok",true},{"accountId",t.accountId},{"zoneId",t.zoneId},
+            {"programId",t.programId},{"definitionId",t.definitionId},{"balance","0"}};
+        wallet.response=reply.dump();
+        check(std::holds_alternative<PublicTokenBalance>(client.getPublicTokenBalance(t)),"verified token zero");
+        for (auto k:{"zoneId","accountId","programId","definitionId","balance"}) {
+            auto bad=reply;bad[k]=to;wallet.response=bad.dump();
+            check(hasError(client.getPublicTokenBalance(t),ErrorKind::InvalidResponse),"unbound token read");
+        }
+    }
+
+    {
+        const PublicToken t{std::string(64,'1'),"52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb",
+            "d7938095a321baf0b3acfd5837434c0694e32afeb3a948f1725fe3215997d6c9",std::string(64,'2')};
+        const std::string raw(64,'3'),ata("b1299858809b9be2983f9bb716da31c376bcc5057fb3b6ff22a30ea6e79a5541");
+        wallet.response=R"({"ok":true,"requestId":77})";
+        check(std::holds_alternative<PublicProgramProposal>(client.requestAssociatedTokenInitialization(t))&&
+            wallet.observedProgramCall.programId==ata&&wallet.observedProgramCall.instructionHex=="token-associated-public-v1/"+t.definitionId+"/initialize/associated///","ATA initialization owner fee proposal");
+        check(std::holds_alternative<PublicProgramProposal>(client.requestPublicTokenHoldingTransfer(t,PublicTokenHoldingKind::Associated,PublicTokenRecipientKind::RawHolding,raw,"1"))&&
+            wallet.observedProgramCall.programId==ata&&wallet.observedProgramCall.instructionHex=="token-associated-public-v1/"+t.definitionId+"/transfer/associated/holding/"+raw+"/01"+std::string(30,'0'),"ATA raw holding no nested derivation");
+        check(std::holds_alternative<PublicProgramProposal>(client.requestPublicTokenHoldingTransfer(t,PublicTokenHoldingKind::Direct,PublicTokenRecipientKind::AssociatedOwner,t.accountId,"1"))&&
+            wallet.observedProgramCall.programId==t.programId,"legacy direct to associated own owner explicit");
+        check(std::holds_alternative<PublicProgramProposal>(client.requestAssociatedTokenTransferToOwnedPrivate(t,raw,"1"))&&
+            wallet.observedProgramCall.programId==ata&&wallet.observedProgramCall.instructionHex=="token-associated-to-owned-private-v1/"+t.definitionId+"/01"+std::string(30,'0')+"/"+raw,
+            "ATA owned private exact recipient proposal");
+        const std::string link="field-token-receive:v1:"+std::string(1995,'A');
+        check(std::holds_alternative<PublicProgramProposal>(client.requestAssociatedTokenTransferToForeignPrivate(t,link,"1"))&&
+            wallet.observedProgramCall.instructionHex=="token-associated-to-foreign-private-v1/"+t.definitionId+"/01"+std::string(30,'0')+"/"+link,
+            "ATA foreign private exact canonical link proposal");
+        wallet.response=R"({"ok":false,"code":"recipient_verification_in_progress","retryable":true})";
+        auto pendingCalls=wallet.calls;auto pending=client.requestAssociatedTokenTransferToForeignPrivate(t,link,"1");
+        auto pendingError=std::get_if<Error>(&pending);
+        check(pendingError&&pendingError->kind==ErrorKind::WalletRefusal&&pendingError->code=="recipient_verification_in_progress"&&wallet.calls==pendingCalls+1,
+            "explicit receiver history wait is named pre-proposal refusal, no resend");
+        wallet.response=R"({"ok":false,"code":"recipient_verification_in_progress","retryable":true,"requestId":77})";
+        check(hasError(client.requestAssociatedTokenTransferToForeignPrivate(t,link,"1"),ErrorKind::UnknownOutcome)&&wallet.calls==pendingCalls+2,
+            "contradictory history status with request ID remains unknown");
+        wallet.response=R"({"ok":false,"code":"recipient_verification_in_progress","retryable":false})";
+        check(hasError(client.requestAssociatedTokenTransferToForeignPrivate(t,link,"1"),ErrorKind::UnknownOutcome)&&wallet.calls==pendingCalls+3,
+            "nonretryable history status remains unknown");
+        wallet.response=R"({"ok":true,"requestId":77})";
+        auto beforeBad=wallet.calls;check(hasError(client.requestAssociatedTokenTransferToForeignPrivate(t,link+"/","1"),ErrorKind::InvalidInput)&&
+            hasError(client.requestAssociatedTokenTransferToOwnedPrivate(t,raw,"0"),ErrorKind::InvalidInput)&&wallet.calls==beforeBad,
+            "invalid ATA private proposals never dispatched");
+        auto count=wallet.calls;check(hasError(client.requestPublicTokenHoldingTransfer(t,PublicTokenHoldingKind::Associated,PublicTokenRecipientKind::AssociatedOwner,t.accountId,"1"),ErrorKind::InvalidInput)&&wallet.calls==count,"same holding rejected");
+        nlohmann::json response={{"ok",true},{"accountId",t.accountId},{"zoneId",t.zoneId},{"programId",t.programId},{"definitionId",t.definitionId},{"associatedProgramVerified",true},
+            {"publicHoldings",nlohmann::json::array({{{"holdingKind","direct"},{"holdingAccountId",t.accountId},{"ownerAccountId",t.accountId},{"holdingStatus","initialized"},{"balanceRaw","10"}},
+               {{"holdingKind","associated"},{"holdingAccountId",raw},{"ownerAccountId",t.accountId},{"holdingStatus","initialized"},{"balanceRaw","20"}}})}};
+        wallet.response=response.dump();
+        auto result=client.getPublicTokenHoldings(t);
+        auto holdings=std::get_if<PublicTokenHoldings>(&result);
+        check(holdings&&holdings->holdings.size()==2&&holdings->holdings[0].rawUnits=="10"&&holdings->holdings[1].rawUnits=="20","direct and ATA balances distinct");
+        response["publicHoldings"][1]["holdingAccountId"]=t.definitionId;wallet.response=response.dump();
+        check(hasError(client.getPublicTokenHoldings(t),ErrorKind::InvalidResponse),"reserved definition not a holding");
+        response["publicHoldings"][1]["holdingAccountId"]=t.accountId;wallet.response=response.dump();
+        check(hasError(client.getPublicTokenHoldings(t),ErrorKind::InvalidResponse),"same holding identity rejected");
+    }
 
     std::cout << "PASS: " << passed << '/'
               << passed << " assertions\n";

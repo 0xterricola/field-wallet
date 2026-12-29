@@ -127,9 +127,30 @@ class TestimonialFlakeLockTests(unittest.TestCase):
             self.assertIn("--no-update-lock-file", text)
             self.assertIn('nix build ".#$TARGET"', text)
 
-    def test_publication_stays_closed(self):
-        self.assertIn("inline constexpr bool kReleaseWalletTestimonial = false;",
-                      (ROOT / "modules/field_wallet_ui/src/ReleaseRoutes.h").read_text())
+    def test_wallet_has_no_testimonial_specific_release_route(self):
+        routes = (ROOT / "modules/field_wallet_ui/src/ReleaseRoutes.h").read_text()
+        self.assertNotRegex(routes, r"(?i)testimonial")
+
+    def test_generic_review_never_authorizes_execution_and_requires_submission_gate(self):
+        core = ROOT / "modules/field_wallet/src"
+        gate = (core / "generic_execution_gate.h").read_text()
+        self.assertRegex(gate, r"kGenericProgramExecutionCapability\s*=\s*false\s*;")
+        self.assertIn("official_core_actor_authorization_unavailable", gate)
+        module = (core / "field_wallet_module.cpp").read_text()
+        # Registry evidence alone never authorizes execution. The adapter may
+        # advertise publication only after context + decoded IDL + activation.
+        _, separator, rest = module.partition(
+            "std::string FieldWalletModule::approval_verify_program_source(")
+        self.assertTrue(separator, "Generic program-source review entry point missing")
+        review = rest.split("std::string FieldWalletModule::", 1)[0]
+        self.assertRegex(review, r'\{"executionAuthorized",\s*false\}')
+        self.assertRegex(review, r'bool available\s*=\s*false;')
+        self.assertIn("available=programApprovalContext(*request)&&", review)
+        self.assertIn('=="decoded"&&', review)
+        self.assertIn("!field::configuredSubmissionRefusal(", review)
+        self.assertIn('{"publicationAvailable", available}', review)
+        self.assertIn('User and acceptance packages require the manifest-covered source-built quote executable',
+                      (core.parent / 'CMakeLists.txt').read_text())
 
 
 if __name__ == "__main__":

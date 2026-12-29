@@ -1,0 +1,10 @@
+timeout 30000
+step Public assets refresh
+expect refreshTrackedAssetsButton :: this.enabled === true && this.actionLabel === "Refresh assets"
+click refreshTrackedAssetsButton
+expect refreshTrackedAssetsButton :: this.refreshing === false
+step Activity refresh recorded local journal
+expect activityRefreshButton :: this.enabled === true && this.actionLabel === "Refresh activity"
+click activityRefreshButton
+expect activityRefreshButton :: this.refreshing === false
+expectvisible activityRecordedOnlyNote

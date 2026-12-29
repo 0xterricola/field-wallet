@@ -42,6 +42,8 @@ Item {
             fakeBackend.stateJson = JSON.stringify(s)
         }
         function init() {
+            fixture.width = 600
+            fixture.height = 700
             fakeBackend.calls = []
             fakeBackend.proposed = null
             fakeBackend.selected = ""
@@ -56,9 +58,121 @@ Item {
             return item.visible && item.enabled
         }
 
+        function test_compactCardAndVisibleActions() {
+            var card = findChild(view, "testimonialCard")
+            var viewport = findChild(view, "testimonialViewport")
+            verify(card.width <= 620)
+            compare(card.x, (viewport.width - card.width) / 2)
+            tryVerify(function(){return !viewport.interactive})
+            verify(card.height < 310)
+            fixture.width = 1200
+            tryCompare(card, "width", 620)
+            compare(card.x, (viewport.width - card.width) / 2)
+            verify(visibleAndEnabled("connectButton"))
+            compare(findChild(view, "connectButton").text, "Connect Field Wallet")
+            verify(!findChild(view, "composeForm").visible)
+            state("connected", {accounts: [a], selectedAccount: a})
+            verify(findChild(view, "composeForm").visible)
+            tryVerify(function(){return !viewport.interactive})
+            fixture.height = 280
+            tryVerify(function(){return viewport.interactive})
+            fixture.height = 700
+            tryVerify(function(){return !viewport.interactive})
+            state("published", {accounts: [a], selectedAccount: a, requestId: "21", recordVerified: true,
+                publishedRecord:{text:"Verified text",username:null,recovered:false}})
+            verify(!findChild(view, "composeForm").visible)
+            verify(findChild(view, "statusAccount").visible)
+            verify(visibleAndEnabled("refreshStatusButton"))
+            tryVerify(function(){return card.height < 460})
+            compare(fakeBackend.calls, [])
+        }
+
+        function test_publicationGuidanceIsOptionalAndResponsive() {
+            state("connected", {accounts: [a], selectedAccount: a})
+            var text = findChild(view, "textInput")
+            var user = findChild(view, "usernameInput")
+            var guide = findChild(view, "publicationGuidance")
+            var button = findChild(view, "proposeButton")
+            var viewport = findChild(view, "testimonialViewport")
+            compare(text.text, "")
+            compare(user.text, "")
+            verify(text.placeholderText.indexOf("What worked? What could improve?") >= 0)
+            verify(text.placeholderText.indexOf("Did you share any feedback?") >= 0)
+            verify(guide.visible && guide.text.indexOf("One public, permanent testimonial per account") === 0)
+            verify(guide.text.indexOf("before publishing") > 0)
+            verify(!button.enabled)
+            verify(fakeBackend.calls.length === 0)
+            fixture.width = 360
+            tryVerify(function(){return guide.width <= 288 && guide.height > 20})
+            text.text = "The transaction review was confusing."
+            verify(button.enabled)
+            compare(user.text, "")
+            verify(fakeBackend.calls.length === 0)
+            fixture.width = 600
+            tryVerify(function(){return !viewport.interactive})
+            state("awaiting_approval", {accounts:[a], selectedAccount:a, requestId:"21"})
+            verify(!guide.visible)
+            verify(!button.visible)
+        }
+
+        function test_manyAccountsUseBoundedPicker() {
+            var ids = []
+            for (var i = 1; i <= 8; ++i) ids.push(String(i).repeat(64))
+            state("connected", {accounts: ids, selectedAccount: ids[0]})
+            var picker = findChild(view, "testimonialAccountViewport")
+            tryVerify(function(){return picker.interactive && picker.height <= 148})
+            var last = findChild(view, "account_" + ids[7])
+            verify(last)
+            last.forceActiveFocus()
+            tryVerify(function(){return picker.contentY > 0})
+            verify(findChild(view, "proposeButton").visible)
+            verify(last.background.color !== Qt.color("#ffffff"))
+        }
+
+        function test_publishedRecordAndExplicitReconnect() {
+            state("connected", {accounts:[a],selectedAccount:a})
+            findChild(view,"textInput").text="Draft not published"
+            verify(!findChild(view,"publishedRecordCard").visible)
+            state("included",{accounts:[a],selectedAccount:a,requestId:"21"})
+            verify(!findChild(view,"publishedRecordCard").visible)
+            state("published",{accounts:[a],selectedAccount:a,requestId:"21",recordVerified:true,
+                publishedRecord:{text:"<b>Verified text from chain</b>",username:"terricola",recovered:true}})
+            compare(findChild(view,"stageHeading").text,"Thanks for your testimonial!")
+            compare(findChild(view,"stageText").text,"This account already has a verified on-chain testimonial.")
+            verify(findChild(view,"publishedRecordCard").visible)
+            var content=findChild(view,"publishedText")
+            compare(content.text,"<b>Verified text from chain</b>")
+            compare(content.textFormat,Text.PlainText)
+            compare(findChild(view,"publishedUsername").text,"Username · terricola")
+            verify(!findChild(view,"composeForm").visible)
+            verify(visibleAndEnabled("recheckGrantButton"))
+            findChild(view,"recheckGrantButton").clicked()
+            compare(fakeBackend.calls,["load_accounts"])
+            state("published",{accounts:[a],selectedAccount:a,requestId:"21",recordVerified:true,connectionCheckRequired:true,
+                publishedRecord:{text:"Verified text",username:null,recovered:true}})
+            verify(!findChild(view,"publishedUsername").visible)
+            verify(!findChild(view,"connectButton").visible && !findChild(view,"proposeButton").visible)
+            verify(visibleAndEnabled("recheckGrantButton"))
+            state("idle",{accounts:[],connectionCheckRequired:false})
+            verify(!findChild(view,"publishedRecordCard").visible)
+            verify(visibleAndEnabled("connectButton"))
+            compare(fakeBackend.calls,["load_accounts"]) // no automatic connection
+            findChild(view,"connectButton").clicked()
+            compare(fakeBackend.calls,["load_accounts","connect"])
+            // A malformed or unverified record can never appear as publication.
+            state("published",{accounts:[a],selectedAccount:a,requestId:"21",recordVerified:false,
+                publishedRecord:{text:"Fake text",username:null,recovered:true}})
+            verify(!findChild(view,"publishedRecordCard").visible)
+            compare(findChild(view,"stageHeading").text,"Record unavailable")
+            state("rejected",{accounts:[a],selectedAccount:a,requestId:"21",connectionCheckRequired:true})
+            verify(!findChild(view,"composeForm").visible && !findChild(view,"proposeButton").visible)
+            verify(visibleAndEnabled("recheckGrantButton"))
+        }
+
         function test_connectThenWaitForApprovalInField() {
-            verify(findChild(view, "stageText").text.indexOf("open and unlock Field Wallet") > 0)
-            verify(findChild(view, "textInput").enabled)
+            compare(findChild(view, "stageText").text, "Connect Field Wallet to review and publish one public testimonial per account.")
+            verify(!findChild(view, "textInput").enabled)
+            verify(!findChild(view, "textInput").visible)
             findChild(view, "textInput").text = "Draft before connect"
             verify(visibleAndEnabled("connectButton"))
             verify(!findChild(view, "proposeButton").visible)
@@ -68,7 +182,8 @@ Item {
             verify(findChild(view, "stageText").text.indexOf("Approve the connection in Field Wallet") === 0)
             verify(!findChild(view, "connectButton").visible)
             compare(findChild(view, "textInput").text, "Draft before connect")
-            verify(findChild(view, "textInput").enabled)
+            verify(!findChild(view, "textInput").enabled)
+            verify(!findChild(view, "textInput").visible)
             findChild(view, "checkConnectionButton").clicked()
             compare(fakeBackend.calls, ["connect", "refresh_connection"])
             // Busy: one call at a time.
@@ -98,6 +213,8 @@ Item {
             // While a proposal is open the account is locked.
             state("awaiting_approval", {accounts: [a, b], selectedAccount: b, requestId: "21"})
             verify(!findChild(view, "account_" + a).enabled)
+            verify(!findChild(view, "account_" + a).visible)
+            verify(findChild(view, "statusAccount").visible)
         }
 
         function test_proposeSendsTextAndUsernameOnly() {
@@ -106,6 +223,7 @@ Item {
             var user = findChild(view, "usernameInput")
             var button = findChild(view, "proposeButton")
             verify(!button.enabled)
+            compare(button.text, "Review in Field Wallet")
             compare(findChild(view, "proposeBlockerText").text, "Write the testimonial text.")
             text.text = "   "
             verify(!button.enabled)
@@ -131,9 +249,26 @@ Item {
         function test_reviewHappensInFieldAndStatusFollows() {
             state("awaiting_approval", {accounts: [a], selectedAccount: a, requestId: "21"})
             var stage = findChild(view, "stageText")
-            verify(stage.text.indexOf("Open Field Wallet and choose Requests beside Receive.") > 0)
+            verify(stage.text.indexOf("Nothing has been sent") > 0)
+            var idl = findChild(view, "idlStatusText")
+            verify(idl.visible)
+            compare(findChild(view, "refreshStatusButton").text, "Verify review details")
+            state("awaiting_approval", {accounts: [a], selectedAccount: a, requestId: "21", idlStatus: "attached"})
+            verify(stage.text.indexOf("Field Wallet → Requests") >= 0)
+            compare(idl.visible, false)
+            compare(findChild(view, "refreshStatusButton").text, "Refresh status")
+            verify(!findChild(view, "refreshStatusButton").primaryAction)
+            state("awaiting_approval", {accounts: [a], selectedAccount: a, requestId: "21", idlStatus: "program_idl_mismatch"})
+            verify(idl.text.indexOf("Do not approve") > 0)
+            state("awaiting_approval", {accounts: [a], selectedAccount: a, requestId: "21", idlStatus: "registry_not_fresh"})
+            verify(idl.text.indexOf("does not create another request") > 0)
+            state("awaiting_approval", {accounts: [a], selectedAccount: a, requestId: "21", idlStatus: "transport_failure"})
+            compare(findChild(view, "refreshStatusButton").text, "Verify review details")
+            verify(findChild(view, "refreshStatusButton").primaryAction)
             verify(!findChild(view, "proposeButton").visible)       // no second proposal
             verify(!findChild(view, "textInput").enabled)
+            verify(!findChild(view, "textInput").visible)
+            verify(!findChild(view, "usernameInput").visible)
             findChild(view, "refreshStatusButton").clicked()
             compare(fakeBackend.calls, ["refresh_status"])
             state("publishing", {accounts: [a], selectedAccount: a, requestId: "21"})
@@ -141,16 +276,25 @@ Item {
             state("submitted", {accounts: [a], selectedAccount: a, requestId: "21"})
             verify(stage.text.indexOf("not yet included") > 0)
             state("included", {accounts: [a], selectedAccount: a, requestId: "21"})
-            verify(stage.text.indexOf("read-only verifier") > 0)
-            verify(stage.text.indexOf("published.") > 0 && stage.text.indexOf("before calling it published") > 0)
+            compare(stage.text, "Included in a block. The public record has not been verified yet.")
+            state("published", {accounts: [a], selectedAccount: a, requestId: "21", recordVerified: true,
+                publishedRecord:{text:"Verified text",username:null,recovered:false}})
+            compare(stage.text, "Your testimonial was verified on-chain.")
             verify(!findChild(view, "proposeButton").visible)
         }
 
         function test_rejectionAllowsANewProposal() {
+            state("connected", {accounts: [a], selectedAccount: a})
+            findChild(view, "textInput").text = "Draft retained"
+            findChild(view, "usernameInput").text = "name"
+            state("awaiting_approval", {accounts: [a], selectedAccount: a, requestId: "21"})
+            verify(!findChild(view, "textInput").visible)
             state("rejected", {accounts: [a], selectedAccount: a, requestId: "21"})
             verify(findChild(view, "stageText").text.indexOf("Rejected in Field Wallet") === 0)
-            findChild(view, "textInput").text = "Second try"
+            compare(findChild(view, "textInput").text, "Draft retained")
+            compare(findChild(view, "usernameInput").text, "name")
             verify(visibleAndEnabled("proposeButton"))
+            compare(fakeBackend.calls, [])
         }
 
         function test_unknownOutcomesLockProposals() {
@@ -159,22 +303,34 @@ Item {
             verify(!findChild(view, "proposeButton").visible)
             // A lost proposal reply: locked until a read-only refresh.
             state("unknown", {ok: false, error: "proposal_outcome_unknown", accounts: [a], selectedAccount: a})
-            fakeBackend.proposalLocked = true
+            verify(!fakeBackend.proposalLocked) // SDK-level Unknown is sufficient
+            verify(visibleAndEnabled("refreshStatusButton"))
+            fakeBackend.proposalLocked = true // UI-level transport loss as well
             verify(findChild(view, "errorText").text.indexOf("reply was lost") > 0)
+            verify(visibleAndEnabled("refreshStatusButton"))
+            compare(findChild(view, "refreshStatusButton").text, "Check original proposal")
+            findChild(view, "refreshStatusButton").clicked()
+            compare(fakeBackend.calls, ["refresh_status"])
+            verify(!findChild(view, "proposeButton").visible)
             verify(visibleAndEnabled("refreshStateButton"))
-            findChild(view, "refreshStateButton").clicked()
-            compare(fakeBackend.calls, ["state"])
             // Even if the stage reads "connected", the lock keeps Propose off.
             state("connected", {accounts: [a], selectedAccount: a})
             findChild(view, "textInput").text = "x"
             verify(!findChild(view, "proposeButton").enabled)
+            verify(!findChild(view, "proposeButton").visible)
+            verify(!findChild(view, "textInput").visible)
+            verify(visibleAndEnabled("refreshStateButton"))
             fakeBackend.proposalLocked = false
             verify(findChild(view, "proposeButton").enabled)
         }
 
         function test_refusalsAreNamedAndPlainText() {
-            state("connected", {ok: false, error: "testimonial_proposal_pending", accounts: [a], selectedAccount: a})
+            state("connected", {ok: false, error: "program_proposal_pending", accounts: [a], selectedAccount: a})
             compare(findChild(view, "errorText").text, "A proposal from this app is already waiting in Field Wallet.")
+            state("connected", {ok: false, error: "program_zone_mismatch", accounts: [a], selectedAccount: a})
+            compare(findChild(view, "errorText").text, "Field Wallet is not on the LEZ testnet zone.")
+            state("connected", {ok: false, error: "testimonial_text_invalid", accounts: [a], selectedAccount: a})
+            compare(findChild(view, "errorText").text, "The text has characters the program refuses.")
             state("connected", {ok: false, error: "<b>odd</b>", accounts: [a], selectedAccount: a})
             compare(findChild(view, "errorText").textFormat, Text.PlainText)
             verify(findChild(view, "errorText").text.indexOf("<b>odd</b>") > 0)
@@ -196,7 +352,7 @@ Item {
             verify(findChild(view, "stageText").text.indexOf("not yet included") >= 0)
             verify(!visibleAndEnabled("proposeButton"))
             state("included", {accounts: [a], selectedAccount: a, requestId: "21"})
-            verify(findChild(view, "stageText").text.indexOf("before calling it published") >= 0)
+            verify(findChild(view, "stageText").text.indexOf("has not been verified yet") >= 0)
         }
 
         function test_noFeeOrSigningControlsInTheApp() {
@@ -216,7 +372,8 @@ Item {
             compare(connect.background.color, Qt.color("#172C43"))      // muted, not white
             compare(connect.contentItem.color, Qt.color("#879CB6"))
             fakeBackend.busy = false
-            state("included", {accounts: [a], selectedAccount: a, requestId: "21"})
+            state("published", {accounts: [a], selectedAccount: a, requestId: "21", recordVerified: true,
+                publishedRecord:{text:"Verified text",username:null,recovered:false}})
             compare(findChild(view, "stageText").color, Qt.color("#4FE3C8"))   // mint
             state("connected", {ok: false, error: "permission_denied", accounts: [a], selectedAccount: a})
             compare(findChild(view, "errorText").color, Qt.color("#F281A0"))   // pink error

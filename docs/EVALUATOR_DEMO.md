@@ -1,7 +1,6 @@
-# Evaluator demo (clean checkout, disposable chain only)
+# Evaluator demo (clean checkout and separate ordinary-package acceptance)
 
-A reproducible walkthrough of what this revision can show without a public
-network, signing or real funds. Every step names its evidence level:
+The automated walkthrough below uses a disposable chain, no public network or real funds. The separate ordinary-package testnet checklist in section 4 establishes user acceptance only when actually performed. Every step names its evidence level:
 **mock** (recorded stand-in), **offline**, or **real execution on a
 disposable loopback chain** (RISC0_DEV_MODE, proofs skipped). Nothing here is
 public-testnet proof.
@@ -63,16 +62,58 @@ adoption side (Review in Send, recheck before submission) is covered by
 
 ## 4. The GUI in Basecamp (manual)
 
-Follow `docs/FIELD_DEVNET_LIFECYCLE.md` (sandbox Basecamp, disposable
-fixture) and `docs/GETTING_STARTED.md` Quest 4 for the Send dialog: choose
-Public/Private and My account/Another wallet; the route name appears in the
-title, review and confirm button. Not recorded in this repository: no
-screenshots or videos are claimed.
+Follow [Getting started](GETTING_STARTED.md) using normal Basecamp. A
+sandbox profile may isolate data, but do not install DEV MODE, fixture,
+debug-inspector, or acceptance-only packages. For an unpublished candidate,
+build the ordinary four modules from the same reviewed source in a clean
+checkout on macOS arm64:
 
-## What this demo cannot show on official Core 0.8.1
+```bash
+bash scripts/release/build-packages.sh /tmp/field-demo-packages --with-testimonial --with-cli
+cd /tmp/field-demo-packages
+shasum -a 256 -c SHA256SUMS
+```
 
-- Receiving another wallet's private payment (needs LEZ module PR #101).
-- Testimonial publication and token writes (need actor authorization
-  `c4a403de`).
+The local packaging script's verified development path is macOS arm64;
+it is not the Linux merged-LGX release route. After publication, use the
+catalog URL in Getting started on both macOS and Linux, verify the configured
+release signer and load all four ordinary modules. Do not use hand-built
+or development artifacts as evidence of catalog installation.
+
+A user with their own funded official testnet wallet can then exercise:
+
+1. Create/reopen a software wallet, confirm backup and verify zone, select
+   public and private accounts, and check private freshness. For restore
+   acceptance use a separate disposable testnet wallet, never an existing
+   valuable seed.
+2. Send and Receive using ordinary controls, exact payer, amount and maximum
+   or private reserve. Compare verified receipts and balances; check status
+   of an uncertain operation instead of resending.
+3. Inspect a known token, track an initialized holding, initialize a missing
+   holding only after explicit review, send to public and private holdings.
+   For the two external-private token journeys use the recipient's compatible
+   token-specific request, then separately review and claim the exact Inbox
+   credit. Verify sender debit, native fee/refund and recipient credit.
+4. Open Testimonial, connect, approve the requested account access in Field,
+   choose the authorized account, propose text, verify the program and
+   exact approval terms, approve once, verify Applied/Published and gas in
+   Activity, refresh status; disconnect and confirm the old grant is no longer
+   usable. Keep the submission identifier embedded by the app.
+
+For release acceptance, record the exact source revision/tree and package
+hashes, platform/Basecamp, outcome and sanitized receipt/balance evidence.
+Do not publish seed, wallet files or receive requests. Do not manufacture
+adoption testimonials during synthetic testing.
+
+## Evidence and limits
+
+- The [canonical matrix](RELEASE_CAPABILITIES.md#fungible-token-acceptance-official-testnet-ordinary-basecamp) records ordinary testnet acceptance for all seven fungible transfer journeys and supporting initialization/reception setup at signed checkpoints. Both foreign-private sends and exact selected Inbox claims passed live. The automated demo alone establishes none of those live outcomes.
+- Ordinary-package manual acceptance of Testimonial publication and the signed compact review UI passed on 2026-12-29. This is separate from the clean-checkout demo and historical guarded acceptance. The standalone Core 0.8.1 generic interface remains blocked
+  by the actor-authorization defect (`c4a403de`); Field uses its adapter.
+- Private Receive live acceptance: recorded separately from ordinary
+  packages on the official testnet (2026-12-25); this disposable demo does
+  not reproduce it.
 - A first credit to an unadmitted external public account (initial-key send).
-- Execution receipts, used gas, remote history and resumable restore.
+- Final frozen-package gas-display smoke remains separate; the fresh ordinary Testimonial receipt, exact fee and compact review passed live. This demo does not reproduce that evidence. Full remote history and resumable restore remain
+  unavailable.
+- Catalog publication, Linux/macOS real adoption, licensing clearance and LP-0021 adoption evidence: open gates, not demonstrated here. The official submission additionally requires a narrated walkthrough and the clean-environment demo to succeed; see [LP-0021 alignment](LP-0021_ALIGNMENT.md).

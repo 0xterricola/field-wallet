@@ -1,0 +1,19 @@
+# Existing original synthetic Testimonial program proposal only; do not propose again.
+timeout 25000
+step Reopen original program request
+expect pendingProviderApprovalButton :: this.pending === true
+click pendingProviderApprovalButton
+expectvisible providerApprovalDialog
+expect providerApprovalHeader :: this.subtitle.indexOf("testimonial") >= 0
+expect programInstructionSizeLabel :: this.text === "80 instruction bytes"
+expect approvalExecuteButton :: this.opacity < 0.5
+step Check official registry and decode existing instruction
+scrollto verifyProgramSourceButton
+expect verifyProgramSourceButton :: this.enabled === true
+click verifyProgramSourceButton
+scrollto programDecodedFieldsText
+expect programDecodedFieldsText :: this.text.indexOf("Isolated review journey") >= 0 && this.text.indexOf("journey") >= 0
+expect approvalExecuteButton :: this.opacity < 0.5
+step Reject original proposal without publishing
+click approvalRejectButton
+expectgone providerApprovalDialog

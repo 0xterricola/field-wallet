@@ -8,138 +8,223 @@
 </h1>
 
 <p align="center">
-  A self-custodial Basecamp wallet for Logos Execution Zones (LEZ), with public and
-  private accounts, a wallet CLI and a Wallet Provider SDK.
+  A self-custodial wallet and application provider for Logos Execution Zones.
 </p>
 
 <p align="center">
   <a href="docs/GETTING_STARTED.md">Getting started</a>
   ·
+  <a href="sdk/cpp/README.md">Developer SDK</a>
+  ·
+  <a href="docs/ARCHITECTURE.md">Architecture</a>
+  ·
   <a href="docs/RELEASE_CAPABILITIES.md">Capabilities</a>
-  ·
-  <a href="sdk/cpp/README.md">Provider SDK</a>
-  ·
-  <a href="docs/CLI.md">CLI</a>
-  ·
-  <a href="docs/RELEASE_HISTORY.md">Release history and security advisories</a>
 </p>
 
-> **Field Wallet 0.2.0, the first official Basecamp release, is being prepared and is
-> not yet published.** It targets the LEZ testnet v0.4. Use testnet funds only, and never a
-> recovery phrase that protects anything of value.
+Field Wallet is a native application for Logos Basecamp that brings public and
+private accounts, asset management, payments, and application approvals into
+one interface. It gives users control of their wallets and gives developers a
+consistent way to request wallet access and transactions without handling
+private keys.
 
-Field runs inside Basecamp as two Logos modules: `field_wallet` (Core) and
-`field_wallet_ui` (view). It keeps password-encrypted software wallets with several public
-and private accounts, with keys stored locally. Other Basecamp apps can ask, with your
-approval, to see an account or to propose a transfer. Key storage, private execution, proofs
-and transaction construction are done by the official `lez_core` module 0.8.1 on LEZ
-`3478211`. Field handles the wallet lifecycle, accounts, app permissions and the approval
-boundary. It is built toward
-[Logos λPrize LP-0021](https://github.com/logos-co/lambda-prize/blob/master/prizes/LP-0021.md)
-([alignment](docs/LP-0021_ALIGNMENT.md)).
+Field builds on the official Logos Execution Zone (LEZ) wallet stack. It
+focuses on the experience of using LEZ and building applications for it,
+rather than introducing a separate execution or cryptography layer.
 
-## Install in Basecamp
+> **Release status:** Field Wallet 0.2.0 targets the official LEZ v0.4 testnet.
+> The release candidate is undergoing final CI and catalog qualification.
+> Use testnet funds and a dedicated testnet recovery phrase only.
 
-When the release is published, Field is installed from its Basecamp catalog, alongside the
-official Logos catalog that provides `lez_core`. The steps are in
-[Getting started](docs/GETTING_STARTED.md): add the catalog, check the release signer, install
-**Field Wallet**, then create or restore a wallet. Until publication, the catalog address and
-signer are marked pending there.
+## Wallet
 
-## What 0.2.0 does
+| Feature | What you can do |
+| --- | --- |
+| **Wallet management** | Create, restore, and switch locally stored, password-encrypted software wallets. |
+| **Public and private accounts** | Manage multiple accounts, check balances, and move assets between your own accounts or other wallets. |
+| **Native payments** | Send and receive TestToken, shield funds into private accounts, transfer privately, and deshield to public accounts. |
+| **Fungible tokens** | Discover and track token holdings, initialize supported holdings, and send or receive tokens through the normal wallet flow. |
+| **Private Inbox** | Discover incoming private payments and review individual claims, including the account paying the network fee. |
+| **Transaction review and activity** | Review the amount, recipient, network fee, and relevant risks before approval; follow submissions and verified receipts in Activity. |
+| **Connected apps** | Choose which accounts and capabilities apps may access, review each transaction proposal, and revoke access at any time. |
 
-- **Wallets:** create, restore, open and switch encrypted v0.4 wallets, with a recovery-phrase
-  check, verified zone binding and nondestructive recovery. A failed restore is quarantined,
-  never reused.
-- **Accounts:** several public and private accounts. Private balances show when they were last
-  synced, and private state syncs in the background in bounded steps.
-- **Send:** one dialog for every route official Core 0.8.1 supports:
-  - Public send, Shield, Private transfer, Deshield;
-  - Private payment to another wallet by its public receive keys.
+Public and private accounts are part of the same wallet experience. Private
+balances are synchronized with the verified zone, with freshness and progress
+made visible. The sender and fee payer are identified separately when they
+differ. Private payment requests and claims preserve the boundaries of the
+selected account.
 
-  You choose Public or Private and My account or Another wallet. The route is named and
-  never changes silently. Public sends are reviewed against your maximum fee; private senders
-  approve a reviewed reserve.
-- **Activity:** scoped to the selected account. You can copy a transaction hash, and on the
-  official testnet the explorer link. An unknown outcome is never resent.
-- **Apps:** apps connect with least-privilege, wallet- and zone-bound scopes. Private accounts
-  need a separate approval. App transfer proposals are reviewed in Send and approved once;
-  apps never sign or submit ([provider](docs/PROVIDER.md), [SDK](sdk/cpp/README.md)).
-- **Tokens:** read-only holdings and a readable summary of a token transfer ([tokens](docs/TOKENS.md)).
-- **CLI:** `field-wallet-cli` sends on every route, with the same reviews
-  ([CLI](docs/CLI.md)).
+For detailed usage and current protocol limits, see
+[Getting started](docs/GETTING_STARTED.md),
+[Fungible tokens](docs/TOKENS.md), and [Private Receive](docs/PRIVATE_RECEIVE.md).
 
-Feature-by-feature status and evidence: [docs/RELEASE_CAPABILITIES.md](docs/RELEASE_CAPABILITIES.md).
+## Getting started
 
-## Not available on official Core 0.8.1
+Field is designed to run inside [Logos Basecamp](https://docs.logos.co/basecamp/install-logos-basecamp),
+with no separate wallet service or browser extension.
 
-These need upstream changes, and Field keeps each one closed and says why
-([details](docs/OFFICIAL_CORE_BLOCKERS.md)):
-- receiving another wallet's private payment, and exporting your own receive keys (LEZ module
-  PR #101);
-- Testimonial publication and token transfers (actor authorization `c4a403de`);
-- a first credit to an external public account that is not yet on chain (initial-key send);
-- execution receipts, remote history, used gas, and adaptive or resumable restore.
+Once the catalog release is published and verified:
 
-New restores scan in small block batches to stay under the sequencer's response limit. This is
-a mitigation, not resumable restore.
+1. Install Logos Basecamp and open its Package Manager.
+2. Add the Terricola catalog and verify the Field Wallet release signer.
+3. Install Field Wallet and create or restore a dedicated testnet wallet.
+4. Choose an account, fund it using testnet assets, and explore Send, Receive, and connected applications.
 
-## Security and privacy
+The [installation guide](docs/GETTING_STARTED.md) contains the configured
+catalog URL, signer identity, supported platform targets, and the full
+walkthrough. Only install from a trusted, verified release.
 
-- **Advisories:** [release history and security advisories](docs/RELEASE_HISTORY.md). Release
-  builds exclude the QML inspector, and validation fails if the app holds a network listener.
-- **Reviews:** scoped independent reviews, not a comprehensive certification
-  ([record](docs/DAYBREAK_REVIEW_REMEDIATION.md)).
-- **Basecamp shares the LEZ wallet session:** every module with LEZ Core access can reach the
-  open wallet. Trust only modules you would trust with it, and never expose Field or LEZ Core
-  through the JSON-RPC Bridge ([boundaries](docs/BASECAMP_SECURITY.md)).
-- **Persistence and records:** Field's own writes are anchored, never follow symlinks and are
-  flushed before they replace anything. Requests are journaled before anything could be sent,
-  and an unproven outcome is treated as "may have been sent".
-- **Privacy:** no analytics, price feeds or remote backup. Diagnostics are opt-in and never log
-  phrases, passwords or keys. The upstream LEZ nullifier cache is unencrypted.
+## Build applications with Field
+
+Field exposes an application-facing wallet provider through a header-only
+C++20 SDK for native Logos modules. Applications ask for permission and
+propose transactions; Field manages account selection, review, signing, and
+submission.
+
+An application can:
+
+- Request scoped access to a user-selected account and its balance.
+- Propose supported native and fungible-token transfers.
+- Propose supported generic public program calls, with registered IDL data
+  for human-readable review.
+- Read the status of its requests and recover pending program proposals.
+
+Connecting an app does not authorize a transaction. Private-account access
+requires separate consent, and each transaction remains subject to explicit
+wallet approval.
+
+### Provider SDK
+
+The SDK is available as the CMake target `Field::Provider` and requires
+C++20 and `nlohmann_json` 3.11 or newer.
+
+```sh
+cmake -S sdk/cpp -B /tmp/field-provider-sdk -DBUILD_TESTING=ON
+cmake --build /tmp/field-provider-sdk
+ctest --test-dir /tmp/field-provider-sdk --output-on-failure
+```
+
+Start with the [SDK integration guide](sdk/cpp/README.md) and
+[provider specification](docs/PROVIDER.md).
+
+### Testimonial reference application
+
+[Testimonial](sdk/cpp/examples/testimonial-demo/README.md) is a separate
+Basecamp application built with the Field Provider SDK. It demonstrates
+connecting a wallet, preparing an app-defined program instruction, reviewing
+its decoded inputs and fee in Field, and reading back the resulting on-chain
+record. The app does not hold wallet keys or submit transactions itself.
+
+The [Testimonial V2 program](programs/testimonial-v2/README.md) and its
+registry and deployment evidence are included in this repository.
 
 ## Architecture
 
 ```text
-FieldWalletView.qml → field_wallet_ui (Qt backend) → field_wallet (Core) → lez_core 0.8.1 → LEZ sequencer
-                                                          ↑
-                         Basecamp apps (Field Provider SDK): authenticated provider calls
+  Field Wallet UI     Native Logos applications     Field CLI
+         |                     |                       |
+         |              Field Provider SDK            |
+         +---------------------+-----------------------+
+                               |
+                      Field Wallet Core
+                Accounts · Permissions · Review
+                               |
+                   Field-owned LEZ adapter
+                               |
+                 Official LEZ WalletCore 0.4.1
+                               |
+                         LEZ sequencer
 ```
 
-[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) · [docs/PROVIDER.md](docs/PROVIDER.md) ·
-`field-wallet-cli` runs the same Core headlessly.
+Field is composed of two Basecamp modules, `field_wallet` and
+`field_wallet_ui`. The wallet owns one Rust WalletCore session through its
+adapter over unchanged official LEZ 0.4.1 APIs, pinned to revision
+`3478211`. It does not depend on a separate catalog `lez_core` module.
+The adapter provides the supported wallet and application operations while
+preserving the official execution and proof primitives.
 
-## Development
+The [architecture](docs/ARCHITECTURE.md) and [adapter design](docs/FIELD_LEZ_ADAPTER_DESIGN.md)
+explain the integration boundary, including compatibility with official
+Core 0.8.1.
 
-Each module has its own flake and lock file. Use Nix with flakes enabled.
+## Security and privacy
+
+- **Self-custody:** software wallet keys stay local, and wallet storage is
+  password-encrypted. Applications never receive private keys.
+- **Explicit approval:** connections, private-account disclosure, and
+  transaction approvals are distinct decisions. Fee and program evidence
+  are presented before supported execution.
+- **Transaction safety:** requests are journaled before submission; ambiguous
+  outcomes are checked against the original request, not automatically retried.
+- **Privacy:** Field does not include analytics, price feeds, or remote backup.
+  Private execution uses LEZ's official primitives. It does not promise
+  absolute anonymity; public fee payments, shared receive information, and
+  protocol metadata can expose relationships.
+
+Use only trusted native Basecamp modules. The host permission boundary is not
+an operating-system sandbox, and the upstream LEZ nullifier cache is not
+encrypted. Never open the same vault in two active runtimes or expose the
+wallet through a shared JSON-RPC Bridge.
+
+See the [security boundaries](docs/BASECAMP_SECURITY.md),
+[release history and security advisories](docs/RELEASE_HISTORY.md), and
+[wallet migration guide](docs/FIELD_WALLET_MIGRATION.md).
+
+## Development and verification
+
+This repository includes the wallet modules, C++ provider SDK, reference
+applications, LEZ program sources, CLI, and test and packaging infrastructure.
+Development uses Nix with flakes enabled.
+
+From the repository root:
 
 ```sh
-cd modules/field_wallet && nix build '.#unit-tests' -L -o result-tests && ./result-tests/bin/field_wallet_tests
-cd ../field_wallet_ui && bash tests/run-native-tests.sh
+cd modules/field_wallet
+nix build '.#unit-tests' -L -o result-tests
+./result-tests/bin/field_wallet_tests
+cd ../field_wallet_ui
+bash tests/run-native-tests.sh
 ```
 
-- **Packages:** reproducible package builds from a committed revision with
-  `scripts/release/build-packages.sh` ([rebind and verification](docs/RELEASE_REBIND.md)).
-- **CI:** a Linux job runs every native route through Field on a disposable standalone
-  sequencer (`.github/workflows/field-linux-all-routes-e2e.yml`).
-- **Evaluator walkthrough:** [docs/EVALUATOR_DEMO.md](docs/EVALUATOR_DEMO.md).
-- **Development outputs:** `ui-dev`, `nix run` and `./run-field-wallet` include a debugging
-  inspector reachable over the network. Use them only in isolated environments with disposable
-  wallets.
+The [Field CLI](docs/CLI.md) is a headless development and acceptance tool
+for inspecting disposable wallets and exercising reviewed native payment
+routes. Do not point it at an active Basecamp vault. Development UI targets
+may expose a debugging inspector; use them only in an isolated environment.
 
-Report issues on [GitHub Issues](https://github.com/0xterricola/field-wallet/issues). Never
-include recovery phrases, passwords or `storage.json` files.
+A Linux CI workflow exercises all seven native payment routes against a real
+disposable standalone LEZ sequencer in RISC0 DEV MODE. This is separate
+from proof-enabled official-testnet validation. All seven fungible-token
+journeys and the Testimonial publication lifecycle passed live in ordinary
+Basecamp integration checkpoints. Final CI, platform installation, and
+catalog qualification remain separate; the
+[capability matrix](docs/RELEASE_CAPABILITIES.md) documents evidence and
+remaining limitations, including native exact-message claim retesting,
+unadmitted public recipients, and incomplete remote history discovery.
+
+## Documentation
+
+| Audience | Resources |
+| --- | --- |
+| Wallet users | [Getting started](docs/GETTING_STARTED.md) · [Tokens](docs/TOKENS.md) · [Private Receive](docs/PRIVATE_RECEIVE.md) · [Fee review](docs/NATIVE_SEND_FEE_REVIEW.md) |
+| Application developers | [Provider SDK](sdk/cpp/README.md) · [Provider interface](docs/PROVIDER.md) · [Testimonial example](sdk/cpp/examples/testimonial-demo/README.md) |
+| Contributors | [Architecture](docs/ARCHITECTURE.md) · [Adapter design](docs/FIELD_LEZ_ADAPTER_DESIGN.md) · [CLI](docs/CLI.md) · [Package verification](docs/RELEASE_REBIND.md) |
+| Security and release reviewers | [Capabilities](docs/RELEASE_CAPABILITIES.md) · [Security](docs/BASECAMP_SECURITY.md) · [Upstream limitations](docs/OFFICIAL_CORE_BLOCKERS.md) · [Release history](docs/RELEASE_HISTORY.md) |
+| Logos ecosystem | [LP-0021 alignment](docs/LP-0021_ALIGNMENT.md) · [Evaluator walkthrough](docs/EVALUATOR_DEMO.md) |
+
+Field Wallet is developed toward
+[Logos λPrize LP-0021](https://github.com/logos-co/lambda-prize/blob/master/prizes/LP-0021.md).
+Feedback and contributions are welcome through
+[GitHub Issues](https://github.com/0xterricola/field-wallet/issues).
+Never include recovery phrases, passwords, private keys, or wallet storage files
+in an issue.
 
 ## License
 
-Field Wallet's original code is licensed under either of the [MIT license](LICENSE-MIT) or the
-[Apache License, Version 2.0](LICENSE-APACHE), at your option (SPDX: `MIT OR Apache-2.0`).
-Copyright 2026 0xterricola.
+Field Wallet's original code is licensed under either the [MIT License](LICENSE-MIT)
+or [Apache License 2.0](LICENSE-APACHE), at your option
+(SPDX: `MIT OR Apache-2.0`). Copyright 2026 0xterricola.
 
-Some files are not covered by that grant: the patches applied to upstream LEZ code, the
-compiled Testimonial program bytes and the images. They are listed, with their known notices
-and the questions still open, in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
-Dependencies fetched at build time keep their own licenses. Unless you state otherwise, any
-contribution you intentionally submit for inclusion is dual-licensed as above, without
-additional terms or conditions.
+Upstream patches and images are excluded from that grant. Dependencies retain
+their own licenses. [Third-party notices](THIRD_PARTY_NOTICES.md) document
+bundled and host-provided components, license texts, and outstanding
+licensing questions. Unless stated otherwise, contributions intentionally
+submitted for inclusion are dual-licensed on the same terms.

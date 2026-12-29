@@ -48,6 +48,7 @@ struct Field {
     std::string provider_propose_program_call(const std::string& a, const std::string& z, const std::string& p,
                                               const std::string& i, CallError* e) { return reply("program_call", {a, z, p, i}, e); }
     std::string provider_get_my_pending_program_call(const std::string& p, CallError* e) { return reply("pending", {p}, e); }
+    std::string provider_attach_program_idl(std::uint64_t id, const std::string& h, CallError* e) { return reply("attach_idl", {std::to_string(id), h}, e); }
     std::string provider_get_transaction_status(std::uint64_t id, CallError* e) { return reply("status", {std::to_string(id)}, e); }
     std::string provider_propose_public_transfer(const std::string&, const std::string&, const std::string&, const std::string&, CallError* e) { return reply("transfer", {}, e); }
     std::string provider_propose_public_to_private_transfer(const std::string&, const std::string&, const std::string&, const std::string&, CallError* e) { return reply("transfer", {}, e); }
