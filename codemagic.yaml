@@ -20,6 +20,7 @@ workflows:
           command -v jq
           command -v python3
           workspace="$(mktemp -d /tmp/field-preflight.XXXXXX)"
+          workspace="$(cd -P "$workspace" && pwd -P)"
           trap 'rm -rf -- "$workspace"' EXIT
           installer="$workspace/install-nix.sh"
           curl -fsSL --retry 3 --max-time 60 \
@@ -43,7 +44,8 @@ workflows:
           pin=8ee67e6560daf6be7681198ee463b8d09c1570c8
           git -c credential.helper= clone --quiet --filter=blob:none --no-checkout \
             https://github.com/0xterricola/field-wallet.git "$workspace/source"
-          cd "$workspace/source"
+          cd -P "$workspace/source"
+          source_path="$(pwd -P)"
           git checkout --quiet --detach "$pin"
           test "$(git rev-parse HEAD)" = "$pin"
           test -z "$(git status --porcelain)"
@@ -54,7 +56,7 @@ workflows:
             'modules/field_wallet_ui#cli'; do
             nix --extra-experimental-features 'nix-command flakes' eval \
               --no-update-lock-file --no-write-lock-file --accept-flake-config --raw \
-              "path:$PWD?dir=$output.drvPath"
+              "path:$source_path?dir=$output.drvPath"
             printf '\n'
           done
           test -z "$(git status --porcelain)"
