@@ -7,6 +7,7 @@ let
   pkgs = import u.nixpkgs { inherit system; overlays = u.logos-nix.lib.nativeOverlays ++ [ u.rust-overlay.overlays.default ]; };
   lib = pkgs.lib;
   craneLib = (u.crane.mkLib pkgs).overrideToolchain (pkgs.rust-bin.fromRustupToolchainFile "${official}/rust-toolchain.toml");
+  hasExactlyOne = import ./literal-marker.nix;
   baseLock = builtins.readFile "${official}/Cargo.lock";
   lockNext = ''[[package]]
 name = "filetime"'';
@@ -88,7 +89,8 @@ ${lib.concatMapStringsSep "\n" (dep: " \"${dep}\",") sessionDeps}
   '';
 in
 assert official.rev == "347821138182b9daf09b5a8472ef003d959f51b2";
-assert lib.hasInfix lockNext baseLock;
+assert hasExactlyOne lockNext baseLock;
+assert hasExactlyOne "members = [\n" baseManifest;
 craneLib.buildPackage {
   pname = if withSession then "field-pinned-runtime" else "field-unsigned-quote";
   version = "0.1.0";
