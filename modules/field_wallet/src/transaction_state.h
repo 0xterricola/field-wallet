@@ -678,6 +678,36 @@ public:
         return token_review::noTokenAttemptForRequest(std::filesystem::path(scope).parent_path(),id);
     }
 
+    // Exact wallet-origin receive-link initialization; no approved attempt or quarantined evidence.
+    bool certifiedUnsignedReceiveLink(uint64_t id,const std::string& scope,const std::string& zone) const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if(status_!=TransactionStateStatus::Ready||unsafe_||unmatched_quarantine_||!quarantined_.empty()||
+           scope.empty()||zone.empty())return false;
+        const auto q=store_.find(id);
+        if(!q||q->wallet_storage_path!=scope||q->program_zone_id!=zone||
+           !receiveLinkTokenRequest(*q)||
+           q->status!=TransactionRequestStatus::Pending||q->private_token_preview||q->initial_fee_check_unverified||
+           q->program_approval||q->token_approval||q->private_token_approval||q->foreign_token_approval||
+           q->token_link_approval||q->associated_token_approval||q->associated_private_approval||!q->program_approval_digest.empty()||
+           !q->result.empty()||store_.associatedExecutionBlocked(id))return false;
+        return token_review::noTokenAttemptForRequest(std::filesystem::path(scope).parent_path(),id);
+    }
+
+    // Exact wallet-origin private source foreign-token payment only.
+    bool certifiedUnsignedPrivateForeign(uint64_t id,const std::string& scope,const std::string& zone) const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if(status_!=TransactionStateStatus::Ready||unsafe_||unmatched_quarantine_||!quarantined_.empty()||
+           scope.empty()||zone.empty())return false;
+        const auto q=store_.find(id);
+        if(!q||q->wallet_storage_path!=scope||q->program_zone_id!=zone||
+           !foreignPrivateTokenRequest(*q)||q->origin!=TransactionOrigin::Wallet||q->token_route!=token_review::kForeignPrivateSource||
+           q->status!=TransactionRequestStatus::Pending||q->private_token_preview||q->initial_fee_check_unverified||
+           q->program_approval||q->token_approval||q->private_token_approval||q->foreign_token_approval||
+           q->token_link_approval||q->associated_token_approval||q->associated_private_approval||!q->program_approval_digest.empty()||
+           !q->result.empty()||store_.associatedExecutionBlocked(id))return false;
+        return token_review::noTokenAttemptForRequest(std::filesystem::path(scope).parent_path(),id);
+    }
+
     // Trusted local presentation only. The caller must hold the wallet
     // lease and exclusive operation; this reads no network or wallet keys.
     const char* keylessForeignPreviewRecoveryBlocker(uint64_t id,const std::string& scope,const std::string& zone) const {

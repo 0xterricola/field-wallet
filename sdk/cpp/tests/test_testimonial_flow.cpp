@@ -26,7 +26,7 @@ const std::string kPrivate(64, 'c');
 const std::string kZone(64, 'd');
 
 struct FakeClient {
-    int connections = 0, proposals = 0, statusReads = 0, attachments = 0;
+    int connections = 0, proposals = 0, statusReads = 0, attachments = 0, accountReads = 0, pendingReads = 0;
     std::string attachedRequest, attachedIdl;
     Result<ProgramIdlAttachment> attachment = ProgramIdlAttachment{"21",
         std::string(field::testimonial::kRegisteredIdlSha256),
@@ -47,13 +47,13 @@ struct FakeClient {
     Result<ConnectionAcknowledgement> requestConnection(const std::vector<Capability>& c)
     { ++connections; requested = c; return ack; }
     Result<ConnectionOutcome> getConnectionStatus(std::string_view) { return connection; }
-    Result<std::vector<Account>> getAccounts() { return accounts; }
+    Result<std::vector<Account>> getAccounts() { ++accountReads; return accounts; }
     Result<PublicProgramProposal> requestProgramCall(const ProgramIntent& intent)
     { ++proposals; lastIntent = intent; return proposal; }
     Result<TransactionOutcome> getTransactionStatus(std::string_view)
     { ++statusReads; return status; }
     Result<std::optional<std::string>> getPendingProgramCall(std::string_view program)
-    { pendingProgram = std::string(program); return pending; }
+    { ++pendingReads; pendingProgram = std::string(program); return pending; }
     Result<ProgramIdlAttachment> attachProgramIdl(std::string_view id, std::string_view idl)
     { ++attachments; attachedRequest = std::string(id); attachedIdl = std::string(idl); return attachment; }
 };
@@ -74,13 +74,15 @@ int main()
             std::string(field::testimonial::kTestnetZoneId),record,record};
         auto hash=std::string(64,'5');
         client.status=TransactionOutcome{"21",TransactionStatus::Included,hash};
-        check(flow.refreshStatus()&&flow.stage()==Stage::Included,"inclusion alone is not publication");
+        check(flow.refreshStatus()&&flow.stage()==Stage::Included&&!flow.publishedRecord(),"inclusion alone is not publication");
         auto wrong=proof;wrong.stateHex="02";client.status=TransactionOutcome{"21",TransactionStatus::Included,hash,wrong};
-        check(flow.refreshStatus()&&flow.stage()==Stage::Included,"wrong state does not verify publication");
+        check(flow.refreshStatus()&&flow.stage()==Stage::Included&&!flow.publishedRecord(),"wrong state does not verify publication");
         wrong=proof;wrong.zoneId=std::string(64,'1');client.status=TransactionOutcome{"21",TransactionStatus::Included,hash,wrong};
         check(flow.refreshStatus()&&flow.stage()==Stage::Included,"wrong zone does not verify publication");
         client.status=TransactionOutcome{"21",TransactionStatus::Included,hash,proof};
-        check(flow.refreshStatus()&&flow.stage()==Stage::Published,"exact record readback verifies publication");
+        check(flow.refreshStatus()&&flow.stage()==Stage::Published&&flow.publishedRecord()&&
+            flow.publishedRecord()->text=="Field works"&&flow.publishedRecord()->username=="terricola"&&
+            !flow.publicationRecovered(),"exact record readback provides published content, not the draft");
         check(!flow.propose(std::string(field::testimonial::kTestnetZoneId),"again",""),"published record cannot be reproposed");
     }
 
@@ -258,7 +260,9 @@ int main()
         check(!f.refreshStatus() && f.requestId().empty(), "different instruction cannot resolve lost ACK");
         c.status=TransactionOutcome{"22",TransactionStatus::Included,hash,proof};
         check(f.refreshStatus() && f.stage()==Stage::Published && f.requestId()=="22" &&
-              f.proposalBound(), "exact included readback recovers original publication");
+              f.proposalBound() && f.publishedRecord() && f.publishedRecord()->text=="new" &&
+              !f.publishedRecord()->username && f.publicationRecovered(), "exact included readback recovers original publication");
+        check(f.refreshStatus()&&f.publicationRecovered(),"subsequent status read preserves recovery provenance");
         check(!f.propose(zone,"again","") && c.proposals==attempts && c.attachments==attaches,
               "recovery never submits or attaches to unbound request");
     }
@@ -299,6 +303,88 @@ int main()
         restarted.connect();
         check(!restarted.refreshConnection() && restarted.stage() == Stage::Idle &&
               restarted.connect(), "lost session-only connection can be requested again");
+    }
+
+    { // Restored exact on-chain content, including literal markup, and safe reconnect.
+        using namespace field::testimonial;
+        FakeClient c;c.connection=ConnectionOutcome{std::string(32,'1'),ConnectionStatus::Approved};
+        c.pending=std::optional<std::string>{"21"};
+        TestimonialFlow f(c);
+        f.connect();f.refreshConnection();
+        const auto record=*encodeInstruction("<b>Previously published</b>","",1766400000000);
+        ProgramCallReadback proof{kPublic,std::string(kProgramId),std::string(kTestnetZoneId),record,record};
+        const std::string hash(64,'5');
+        c.status=TransactionOutcome{"22",TransactionStatus::Included,hash,proof};
+        check(!f.refreshStatus()&&!f.publishedRecord(),"different request ID cannot present a record");
+        auto bad=proof;bad.stateHex+= "00";bad.instructionHex=bad.stateHex;
+        c.status=TransactionOutcome{"21",TransactionStatus::Included,hash,bad};
+        check(f.refreshStatus()&&f.stage()==Stage::Included&&!f.publishedRecord(),"trailing bytes refuse record");
+        c.status=TransactionOutcome{"21",TransactionStatus::Included,hash,proof};
+        check(f.refreshStatus()&&f.stage()==Stage::Published&&f.publishedRecord()&&
+            f.publishedRecord()->text=="<b>Previously published</b>"&&!f.publishedRecord()->username&&f.publicationRecovered(),
+            "restored record is exact verified content, not guessed from the form");
+        const auto reads=c.pendingReads, calls=c.connections;
+        c.accounts=Error{ErrorKind::TransportFailure,"transport_failure"};
+        check(!f.loadAccounts()&&f.stage()==Stage::Published&&f.publishedRecord()&&
+              c.pendingReads==reads&&!f.connect(),"transport failure is not grant absence");
+        c.accounts=std::vector<Account>{};
+        c.pending=Error{ErrorKind::WalletRefusal,"operation_in_progress"};
+        check(!f.loadAccounts()&&f.connectionCheckRequired()&&f.stage()==Stage::Published&&f.publishedRecord()&&!f.connect(),
+            "verified grant absence with failed pending lookup keeps exact prior record, blocks reconnect");
+        c.pending=std::optional<std::string>{"22"};
+        check(!f.loadAccounts()&&f.connectionCheckRequired()&&f.stage()==Stage::Published&&!f.connect(),
+            "visible unresolved candidate prevents reconnect");
+        c.pending=std::optional<std::string>{};
+        check(f.loadAccounts()&&f.stage()==Stage::Idle&&!f.connectionCheckRequired()&&!f.publishedRecord()&&
+              f.accounts().empty()&&f.selectedAccount().empty()&&f.requestId().empty()&&c.connections==calls,
+            "verified absent current grant and no unresolved local attempt permits explicit reconnect only");
+        check(f.connect()&&c.connections==calls+1,"new grant requires explicit connection");
+        c.accounts=std::vector<Account>{{kOtherPublic,AccountKind::Public}};
+        c.pending=std::optional<std::string>{"22"};
+        check(f.refreshConnection()&&f.stage()==Stage::AwaitingApproval&&f.requestId()=="22"&&c.proposals==0,
+            "after new grant durable pending request is recovered before compose");
+    }
+    { // Rejected with revoked selected grant: other authorized account may be explicitly picked only after safe check.
+        FakeClient c;c.connection=ConnectionOutcome{std::string(32,'1'),ConnectionStatus::Approved};
+        TestimonialFlow f(c);f.connect();f.refreshConnection();f.selectAccount(kPublic);
+        f.propose(kZone,"draft","");setStatus(c,TransactionStatus::Rejected);f.refreshStatus();
+        c.accounts=std::vector<Account>{{kOtherPublic,AccountKind::Public}};
+        c.pending=std::optional<std::string>{"22"};
+        check(!f.loadAccounts()&&f.connectionCheckRequired()&&!f.selectAccount(kOtherPublic)&&
+              !f.propose(kZone,"again","")&&c.proposals==1,"revoked rejected request cannot escape visible held proposal");
+        c.pending=std::optional<std::string>{};
+        check(f.loadAccounts()&&f.stage()==Stage::Connected&&f.selectedAccount().empty()&&
+              f.requestId().empty()&&f.selectAccount(kOtherPublic)&&c.proposals==1,
+              "verified selected grant absence allows explicit selection of different existing grant");
+    }
+    { // Unresolved, lost ACK, and unverified included states never reset by revoked grant.
+        for(const auto status:{TransactionStatus::Pending,TransactionStatus::Executing,TransactionStatus::Submitted,
+              TransactionStatus::Included,TransactionStatus::Indeterminate}){
+            FakeClient c;c.connection=ConnectionOutcome{std::string(32,'1'),ConnectionStatus::Approved};
+            TestimonialFlow f(c);f.connect();f.refreshConnection();f.selectAccount(kPublic);f.propose(kZone,"draft","");
+            setStatus(c,status);f.refreshStatus();
+            const auto old=f.stage();const auto reads=c.accountReads;
+            c.accounts=std::vector<Account>{};c.pending=std::optional<std::string>{};
+            check(!f.loadAccounts()&&!f.connect()&&f.stage()==old&&f.requestId()=="21"&&
+                  c.accountReads==reads&&c.proposals==1,"pending/included/unknown request stays locked after revocation");
+        }
+        FakeClient c;c.connection=ConnectionOutcome{std::string(32,'1'),ConnectionStatus::Approved};
+        TestimonialFlow f(c);f.connect();f.refreshConnection();f.selectAccount(kPublic);
+        c.proposal=Error{ErrorKind::UnknownOutcome,"proposal_outcome_unknown"};f.propose(kZone,"lost","");
+        c.accounts=std::vector<Account>{};c.pending=std::optional<std::string>{};
+        check(!f.loadAccounts()&&!f.connect()&&f.stage()==Stage::Unknown&&!f.publishedRecord()&&c.proposals==1,
+              "lost ACK and revoked grant never unlock for another connection/proposal");
+    }
+    { // Connection approval + failed account read cannot enable composer ahead of recovery.
+        FakeClient c;c.connection=ConnectionOutcome{std::string(32,'1'),ConnectionStatus::Approved};
+        c.accounts=Error{ErrorKind::TransportFailure,"transport_failure"};
+        TestimonialFlow f(c);
+        check(f.connect()&&!f.refreshConnection()&&f.stage()==Stage::AwaitingConnection&&!f.loadAccounts()&&
+              !f.propose(kZone,"unsafe",""),"failed grant list keeps connection pending, not a composer");
+        c.accounts=std::vector<Account>{{kPublic,AccountKind::Public}};
+        c.pending=std::optional<std::string>{"21"};
+        check(f.refreshConnection()&&f.stage()==Stage::AwaitingApproval&&f.requestId()=="21"&&c.proposals==0,
+            "connection retry recovers known request before compose");
     }
 
     std::cout << (failures ? "FAILED: " : "PASS: ") << passed << " passed, "

@@ -1,7 +1,7 @@
 # Field Wallet 0.2.0: capability matrix (release candidate)
 
 Target: LEZ testnet v0.4 (official `lez_core` 0.8.1 at `6f12c25`, LEZ v0.4.1
-at `3478211`). Platform validated: macOS arm64 through Nix (`darwin-arm64-dev`).
+at `3478211`). Earlier ordinary-package acceptance: macOS arm64. Linux amd64 catalog package and clean installation remain unverified.
 First Basecamp release, not yet published. Earlier preview and security
 history is kept in [Release history](RELEASE_HISTORY.md). Testnet only.
 Evidence for the revised native Send path: [December 23 disposable-chain
@@ -17,7 +17,9 @@ Status key:
 - **Disabled**: deliberately closed.
 - **Unsupported**: not available.
 
-## Canonical status (2026-12-26)
+## Canonical status (2026-12-28 checkpoint; unreleased)
+
+The latest integrated unsigned macOS candidate has passed package checks and 210 backend and 246 QML tests; Testimonial package bytes were preserved. These are build/test results, not live acceptance. The corrected receive-setup preflight, Pending Activity and automatic Inbox entry remain to be exercised in ordinary packages.
 
 This matrix is the single status record for the release candidate. Other
 documents summarize it; where they differ, this section and the linked
@@ -28,7 +30,7 @@ evidence records govern.
   actor authorization (`c4a403de` is not in 0.8.1), so generic program calls
   and token writes cannot execute through that interface. Field's reviewed
   generic public-call path does not use that interface: it uses the
-  Field-owned adapter over the unchanged official LEZ 0.4.1 C ABI
+  Field-owned single Rust WalletCore session over unchanged official LEZ 0.4.1
   (`3478211`), with one owned public signer, an immutable registered
   program, a fresh registry entry with matching IDL, unsigned simulation,
   explicit fee review and one journaled submission. See
@@ -42,8 +44,8 @@ evidence records govern.
   of the ordinary user packages is still pending, so publication is not yet
   claimed as release-accepted.
 - **Compact review UI.** The compact approval-review UI is in the signed
-  build (`f121fa8`). Manual acceptance of that UI is pending; it is not
-  claimed complete.
+  checkpoints and ordinary token reviews were exercised.
+  Final ordinary Testimonial review and candidate smoke acceptance remain pending.
 - **Receipts and gas.** Field's adapter supports verified execution receipts and actual receipt gas when available; the signed UI displays **Gas used**, **Estimated gas** and **Gas limit** as separate values. Final manual acceptance of the Testimonial/gas/UI flow is pending where that evidence is not yet recorded.
   The standalone stock Core 0.8.1 interface lacking a remote receipt/used-gas
   lookup does not make receipts or gas used unavailable in Field: known local
@@ -52,13 +54,65 @@ evidence records govern.
   a verified receipt, when available, is the evidence.
 - **Private Receive.** Ordinary Basecamp packages passed official-testnet
   acceptance on 2026-12-25 for both foreign-private routes (see
-  [Private Receive](PRIVATE_RECEIVE.md)), subject to the remaining
-  receipt-identity constraint recorded there.
+  [Private Receive](PRIVATE_RECEIVE.md)). The current exact-message receipt
+  implementation supersedes the historical position-only path; its public-to-foreign-private fungible-token claim passed live. Exact-message native retest and private-to-foreign-private token claim remain pending.
 - **Evidence levels.** "Live" means proof-enabled execution on the official
   testnet or in ordinary Basecamp packages, as stated per row. Disposable
   loopback runs in RISC0 DEV MODE (proofs skipped), mock SDK tests and
   package builds are not live proof and are labelled as such.
-- **Still open.** The unified candidate covers all seven fungible-token user journeys, token-specific receive requests and exact Inbox claims using the unchanged Rust WalletCore. Final proof-enabled ordinary-package acceptance remains pending. Catalog publication, LP-0021 adoption evidence and licensing clearance are open release gates.
+- **Fungible tokens.** Six of the seven required transfer journeys have
+  maintainer-observed ordinary Basecamp testnet acceptance at signed
+  integration checkpoints. Public-to-foreign-private delivery and its exact
+  recipient token Inbox claim passed; private-to-foreign-private remains pending. No final-release
+  acceptance is claimed from a previous build, a submitted hash alone, or a
+  DEV MODE fixture. See the dated matrix below.
+- **Still open.** Final ordinary-package acceptance, latest integrated CI,
+  rights and notice clearance, Linux/macOS catalog installation, and
+  LP-0021 adoption evidence remain separate gates. Earlier ordinary native
+  shield and both native foreign-private recipient claims were exercised;
+  the complete final ordinary native matrix is not yet evidenced.
+
+### Fungible token acceptance (official testnet, ordinary Basecamp)
+
+The following is a redacted maintainer acceptance summary from the December
+27–28 walkthrough. It records observed balances/receipts without publishing
+wallet identifiers, receive requests, account links or transaction hashes.
+Exact local evidence is retained for maintainer review. These are earlier
+signed checkpoints, not results from the eventual frozen release tree.
+
+| Journey | Evidence | Status |
+| --- | --- | --- |
+| 1. Public → public | Direct → associated, associated → direct, and cross-wallet associated → exact public holding; successful receipts and exact sender/recipient token balance changes, with native fee separately accounted. Dec 27–28. | Live passed |
+| 2. Public → owned private | Dec 27, associated source, exact private credit from zero and exact public debit; receipt applied and public fee reconciled. No Inbox claim needed for this owned recipient. | Live passed |
+| 3. Private → owned private | Dec 28, direct private source and initialized owned private destination; exact debit/credit and private fee/refund reconciled. No Inbox claim needed. | Live passed |
+| 4. Private → owned public | Dec 27–28, both associated and direct public destinations; exact token balances, private native reserve and refund reconciled. | Live passed |
+| 5. Private → foreign public | Dec 28, externally owned exact initialized public holding; successful checked receipt, exact sender debit and independent recipient balance increase; native fee/refund recorded. | Live passed |
+| 6. Public → foreign private | Ordinary proof-enabled testnet sender and exact selected recipient Inbox claim both applied; exact token debit/credit and separate public native fee payer debit reconciled, selected Inbox credit cleared. Pending Activity and automatic Inbox entry UX corrections still need live retest. | Live functional pass |
+| 7. Private → foreign private | Implemented, with independent disposable sender/recipient DEV MODE evidence. Ordinary end-to-end send and exact recipient token claim not accepted. | Pending |
+
+**Supporting live setup:** Base58 inspection, local tracking, public
+associated initialization for two token definitions (including a verified zero
+holding), private-funded initialization, and fresh private receive-link
+initialization paid by an owned public account (successful receipt,
+synchronized zero holding and request export) were observed. This does
+not establish that both public associated definitions have funded balances,
+that every supported holding combination was individually exercised on
+testnet, or that the remaining private-to-foreign-private token transfer has been received.
+A prepared/unsigned draft is not a submitted payment.
+
+**Remaining live journey:** complete journey 7 with a previously verified
+recipient token request, a fresh review and one explicit approval. Do not repeat
+a successful route 6 payment merely to recreate its evidence. Validate the
+entry/Inbox/Pending Activity corrections during the remaining journey and inspect
+the existing route 6 records. Record
+sender receipt, exact source token and native fee accounting, recipient Inbox
+message and separate approved claim, independently synchronized exact
+recipient credit, native claim fee, and final Activity. For each uncertain
+outcome check the original request; never recreate, cancel or resend unless
+the wallet proves it remained unsigned. Do not repeat a successful
+initialization or create another holding just to recover a result. The
+maintainer will check the final ordinary package and source identity before
+calling the whole matrix release-accepted.
 
 ## Wallet lifecycle
 
@@ -82,7 +136,7 @@ evidence records govern.
 | Private (shielded) accounts: create, list | Validated | Created in a live wallet. |
 | Private balance display | Tested | "Sync private balance" on a private account runs bounded incremental LEZ synchronization (`wallet_sync`), then reloads the balance; a failed or unproven sync is reported as possibly stale. Not validated live. |
 | Private balance freshness (Last synced) | Tested | Assets shows Never synced, Syncing, Last synced, out of date (older than 15 min) or Sync failed for private accounts, from the last **verified** sync, persisted per wallet and zone in Field's own data folder. A balance read or a refresh click never moves it; a failure keeps the last good time. Hidden in Privacy Mode. Not a spending signal: Core rechecks private sync before every private route. |
-| Automatic private sync | Tested (mock) | With a private account selected and no foreground dialog or operation, the wallet syncs toward the tip one verified batch at a time (30-second synchronization budget plus persistence), serialized in Core. Public selection, Send/Receive/token/approval UI, review, submission, and wallet changes defer background work. An in-flight sync displays waiting instead of polling or preparing; status is asynchronously refreshed after completion. A transport timeout does not prove the remote work stopped: capability is withdrawn, and another background sync must wait for a fresh available status. Stopped on close or switch; failures back off from 2 up to 60 minutes. Manual Refresh stays. |
+| Automatic private sync | Tested (mock) | After the exact zone is verified, private account entry requests a bounded, serialized scan. Partial verified progress resumes while safe, keeping the last saved cursor and without marking balances fresh. Inbox discovery follows verified completion; opening an Inbox while catching up does not block that safe continuation. Other foreground operations, public selection or scope changes defer background work; old zone/account replies cannot publish into a new scope. A transport timeout does not prove the remote work stopped: a fresh available status is required before another scan. Manual Refresh stays. These entry and badge corrections are tested in the latest candidate but still need live retest. |
 | Public balance display | Validated | Exact base units with digit grouping. Upstream defines no decimal scale. |
 | Receive (show and copy identifier) | Validated | |
 | Receive account details (public accounts) | Tested | Read only, official LEZ Core 0.8.1 (`get_account_public`, `get_balance`, `get_public_account_initial_key`) through `wallet_get_receive_details`, for the selected owned public account in the verified zone. Shows a funded balance, a known zero balance (only when the account object proves the account exists), or "unknown". Confirmed absence is never shown: LEZ Core returns the same empty answer for a missing account and a failed query, and the sequencer reports 0 for a missing account. "Copy account address" stays the primary action; "Copy verified initial public key" appears only when the key derives the account in a verified zone. Details are cleared on account, wallet or zone changes, when Receive closes and in Privacy Mode, and late replies are dropped. Not yet exercised live. |
@@ -110,7 +164,7 @@ evidence records govern.
 | Shielding to an owned private account (public → owned private) | Disposable-chain pass | Wallet-owned, software-signed, sender-paid public fee. The approved maximum is the unsigned reviewed reserve plus a user-selected buffer (10% default); Field sets no fixed fee ceiling or review age for this route. Execution pins the approved gas limit and maximum fee, which LEZ enforces for a publicly paid privacy transaction as for a public one; a gas-limit change or a network fee above the approved maximum sends nothing and needs a fresh review. LEZ Core's account inventory must show a public sender and an owned private recipient at review, before the execution barrier and immediately before submission. Confirmation also needs the core's explicit `shieldingSubmissionEnabled`. Not yet exercised live with this code on official Core. |
 | Owned private → owned private | Disposable-chain pass | Wallet-owned, software-signed, from a private account to another of this wallet's private accounts (LEZ Core `transfer_private_owned`). The sender pays a private fee inside the proof: the review is an unsigned, unproven dry run (LEZ returns its report before signing), with the sender as payer, zero tip and no refund target. The reviewed reserve is shown as a reserve, never as a maximum: LEZ re-prices it at submission and may refund surplus depending on protocol settlement. Field sets no ceiling; it sends nothing if the final dry run returns a different reserve from the one reviewed, if the fee state moved backwards, or if amount + reserve exceeds the private balance. LEZ Core's inventory must show an owned private sender and recipient, and the private state must be synchronized to within 2 blocks of the chain tip, at review, before the execution barrier and immediately before submission. Confirmation needs the core's explicit `privateTransferSubmissionEnabled`. Exercised on a disposable official LEZ v0.4.1 / Core 0.8.1 sequencer on the release-candidate branch; not yet exercised live with this code. |
 | Deshielding (owned private → owned public) | Disposable-chain pass | As above, with LEZ Core `transfer_deshielded` to one of this wallet's own public accounts that is already in the public state of the verified zone (no first credit). Confirmation needs `deshieldingSubmissionEnabled`. Reported live on signed Core 0.8.1 on the release-candidate branch; not yet exercised live with this code. |
-| Private send to another user's private account (public → foreign private, owned private → foreign private) | Disposable-chain pass | Wallet-owned, software-signed (LEZ Core `transfer_shielded` / `transfer_private` with recipient keys). The recipient's public receive keys are required: a nullifier public key (32 bytes) and an ML-KEM-768 viewing public key (1184 bytes, every coefficient checked below 3329); incomplete, zero or malformed keys are refused before anything is prepared, and Field never asks for or shows a viewing secret. The share text is fingerprinted in the review. Fees and safeguards as for the matching owned route (public fee: user-approved maximum; private fee: reviewed reserve); journal v8 records both keys and the identity binds both, so an unknown outcome is never resent. The credit is a pending message: status reports `recipientReceipt: pending_recipient_receive` and `senderCanConfirmCredit: false`, and the interface says the recipient must receive it. A Field recipient receives through the wallet-only Inbox claim flow (see [Private Receive](PRIVATE_RECEIVE.md)); the standalone Core 0.8.1 wrapper has no pending-receive call, so Field uses its adapter over the pinned LEZ FFI. Protocol lifecycle script: `scripts/e2e/foreign-recipient-lifecycle.py`. Confirmation needs `foreignPrivateSendSubmissionEnabled`. |
+| Private send to another user's private account (public → foreign private, owned private → foreign private) | Earlier live pass; final exact-claim retest pending | Wallet-owned, software-signed (LEZ Core `transfer_shielded` / `transfer_private` with recipient keys). The recipient's public receive keys are required: a nullifier public key (32 bytes) and an ML-KEM-768 viewing public key (1184 bytes, every coefficient checked below 3329); incomplete, zero or malformed keys are refused before anything is prepared, and Field never asks for or shows a viewing secret. The share text is fingerprinted in the review. Fees and safeguards as for the matching owned route (public fee: user-approved maximum; private fee: reviewed reserve); journal v8 records both keys and the identity binds both, so an unknown outcome is never resent. The credit is a pending message: status reports `recipientReceipt: pending_recipient_receive` and `senderCanConfirmCredit: false`, and the interface says the recipient must receive it. A Field recipient receives through the wallet-only Inbox claim flow (see [Private Receive](PRIVATE_RECEIVE.md)); the standalone Core 0.8.1 wrapper has no pending-receive call, so Field uses its own Rust session over unchanged pinned LEZ APIs. Protocol lifecycle script: `scripts/e2e/foreign-recipient-lifecycle.py`. Confirmation needs `foreignPrivateSendSubmissionEnabled`. |
 | Deshielding to another user's public account (owned private → foreign public) | Disposable-chain pass | LEZ Core `transfer_deshielded` to a public account outside the wallet that is already in the public state of the verified zone (admission check; no first credit). Private fee reserve as for owned deshielding. The review states that amount and recipient become public. Confirmation needs `foreignDeshieldingSubmissionEnabled`, separate from owned deshielding. |
 | Provider-origin execution | Not directly allowed | Apps can propose all seven native routes; the user adopts their exact terms into ordinary Send. App-origin signing/submission stays refused. |
 | Cancel pending request | Tested | |
@@ -194,12 +248,12 @@ does not share a `lez_core` session.
 | App transfer proposals (every supported native route) | Implemented, not live-validated | Zone-bound proposals for public → public, public → owned private, public → foreign private (receive keys), owned private → owned private, owned private → owned or admitted foreign public, and owned private → foreign private. A private source or an owned private recipient needs the app's separate **private-account approval** (`account.private.access`, approved in Connected apps for one private account, only after a public connection). The user adopts the exact proposal into a wallet Send (**Review in Send**); the wallet's own inventory decides the route; the route's fee review and consent apply; equivalent unresolved transfers block adoption; app authority (including the recipient's private approval) is rechecked before submission; single execution, unknown outcomes never resent. Apps never sign or submit. Mock evidence (unit, SDK, backend, QML); no live app transaction. |
 | App access to private accounts | Implemented, not live-validated | Separate request (`account.private.access` + identity, optionally balance and/or transfer proposals; never program proposals), approved for one private account with an explicit disclosure; a private grant without it authorizes nothing (earlier private grants must be approved again); balances only from synchronized private state; disconnect or a new public connection revokes it. |
 | App program-call proposals | Reviewed execution via Field adapter; ordinary-package manual acceptance pending | App-neutral: app-encoded instruction, raw bytes shown, registry freshness and author claims displayed separately; decoded fields only from the program's registered, hash-checked IDL; no app-specific embedded decoder. Generic IDL decoding is available for fresh hash-matched entries; malformed, mismatched, stale or missing IDLs show raw bytes only. Publisher verification is separately unavailable at runtime. Execution through the standalone official Core 0.8.1 generic interface remains unavailable (actor authorization not preserved); Field's adapter path (one owned public signer, immutable registered program, fresh entry, matching IDL, unsigned simulation, explicit fee maximum, one journaled submission) passed live Testimonial publication in guarded acceptance. Final manual acceptance in ordinary user packages is pending. Mutable/unregistered programs and unsupported actor shapes cannot execute. |
-| Fungible tokens | Unified candidate; final live acceptance pending | Typed reviewed initialization, public direct/associated holdings, owned-private transfers and two foreign-private sends with token-specific receive request and exact Inbox claim. Public associated holdings coexist with direct holdings; each private holding is permanently bound to one definition. Known canonical mutable deployment only on testnet with explicit upgrade/async and initialization linkage disclosures. Source match is not publisher verification. Automated/disposable DEV MODE evidence; ordinary proof-enabled acceptance pending. See [Tokens](TOKENS.md). |
+| Fungible tokens | Six of seven live journeys passed; route 7 and release retest pending | Typed reviewed initialization, public direct/associated holdings, owned-private transfers and two foreign-private sends with token-specific receive request and exact Inbox claim. Public associated holdings coexist with direct holdings; each private holding is permanently bound to one definition. Known canonical mutable deployment only on testnet with explicit upgrade/async and initialization linkage disclosures. Source match is not publisher verification. Automated/disposable DEV MODE evidence and earlier live walkthrough evidence above; private-to-foreign-private exact claim still requires ordinary testnet proof. See [Tokens](TOKENS.md). |
 | Generic program execution | Adapter path only; stock-Core path closed | The stock official Core 0.8.1 generic route stays closed (no actor authorization, signing quote path) and actor authorization is never weakened. Reviewed generic public calls execute only through the Field-owned adapter over the unchanged official LEZ 0.4.1 WalletCore APIs, under the constraints in the row above. Token writes use a separate typed path with its own authority and trust checks (see Fungible tokens). |
-| Private-payment inbox (receive another wallet's private payment) | Live-accepted in ordinary packages (2026-12-25), with recorded constraint | Field-owned official pinned LEZ FFI lists native pending credits, exports validated public receive-key pairs, reviews a public-funded claim, records one durable attempt per zone and message position, and checks positive sequencer evidence and synchronization before reporting applied. No arbitrary program messages, private fee payer, silent claims, secret exports or app receipt API. Upstream Core #101 remains separate. Both foreign-private routes applied on the official testnet in ordinary packages and were claimed independently; live duplicate submission was not attempted and the receipt-identity/reorg constraint in [Private Receive](PRIVATE_RECEIVE.md) still applies. |
+| Private-payment inbox (receive another wallet's private payment) | Earlier native live pass (2026-12-25); current exact token claim live pass, native retest pending | Field's Rust session on unchanged pinned LEZ WalletCore lists native pending credits, exports validated public receive-key pairs, reviews a public-funded claim, records one durable attempt per reviewed publication commitment and position, scoped to wallet and zone, and checks positive sequencer evidence and synchronization before reporting applied. No arbitrary program messages, private fee payer, silent claims, secret exports or app receipt API. Upstream Core #101 remains separate. Both foreign-private routes applied on the official testnet in ordinary packages and were claimed independently; live duplicate submission was not attempted. The historical FFI position-only limitation and current exact-message path are distinguished in [Private Receive](PRIVATE_RECEIVE.md). |
 | Send design | Implemented | One Send: Public/Private and My account/Another wallet chosen independently; the route (Public send, Shield, Private payment, Deshield, …) is named in the title, review and confirm button and never changes silently; owned recipients come from a filtered picker; Requests opens saved and app requests; durable cancellation. Backend and QML tested; no live screenshots. |
 | Wallet CLI | Present | `field-wallet-cli` (`docs/CLI.md`): inspection and approval-gated sends on every supported native route (unsigned native fee review; public-funded user cap and private-funded read-only reserve with `--accept-max-charge` / `--accept-reserve`; foreign private by `--to-keys`). No receive, token or program transactions. |
-| Basecamp runtime integration and catalog installation | Final acceptance pending | Previous macOS LGX set built and verified; final package build, GUI/SDK acceptance and fresh catalog installation still pending. |
+| Basecamp runtime integration and catalog installation | Final acceptance pending | Latest integrated macOS LGX set built and verified unsigned; exact candidate GUI/SDK acceptance and fresh catalog installation still pending. |
 | Provider and approval execution | Disabled | Execution eligibility refuses provider-originated requests; app transfers run only as adopted wallet Sends (above). |
 
 ## Privacy and diagnostics
@@ -219,9 +273,26 @@ does not share a `lez_core` session.
    signed compact review UI) and SDK review, restore and privacy controls
    checked in a safe profile. Guarded/monitored acceptance runs are
    historical evidence only and do not substitute for this step.
-3. Zone pin re-verified against the live chain; public-testnet execution not
-   inferred from DEV MODE evidence.
-4. Review precise catalog artifacts, notices, signing identity and publisher
+3. Complete token journeys 6 and 7 and the ordinary SDK/Testimonial lifecycle, including exact receipt, gas and balance checks. Re-verify the zone pin; do not infer public-testnet execution from DEV MODE evidence.
+4. Freeze signed source revision and tree, all four metadata versions, clean default-branch CI (real standalone sequencer E2E), current README/CLI/SDK documentation and evaluator demo. Review precise catalog artifacts, notices, signing identity and publisher
    attestations; publish only via the documented catalog workflow. Catalog
    publication, licensing clearance and LP-0021 adoption evidence remain
    open gates until each is separately evidenced.
+
+### Redistribution inventory gate (unresolved)
+
+[Third-party notices](../THIRD_PARTY_NOTICES.md) is the evidence inventory, not
+a clearance determination. The repository's MIT/Apache license files and
+pinned LEZ/Core license texts have been verified. Separate upstream license
+documentation remains incomplete for five Logos dependencies used by the
+build/runtime or generated output (plugin-qt, protocol, qt-sdk, view-module,
+lidl); the reusable release action declares MIT but does not include a
+standalone license file. Testimonial's local builder extension and deployed
+artifact-specific dependency notices, artwork/input provenance, legacy code
+provenance, Qt and the CLI closure require final inventory review. Earlier
+darwin-arm64 archives carried matching license and notice members, but those
+were older signed builds. Before publication, inventory the exact frozen
+four-module macOS and Linux dependency closures, confirm matching source
+license and notice members, and resolve remaining rights questions. A
+successful build, a source match, or embedded notices alone does not
+establish redistribution rights.

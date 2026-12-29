@@ -24,6 +24,7 @@
 // proposal frees the app to propose again.
 
 #include <optional>
+#include <algorithm>
 #include <string>
 #include <variant>
 #include <vector>
@@ -101,6 +102,9 @@ public:
     const std::string& selectedAccount() const { return selected_; }
     const std::string& requestId() const { return request_id_; }
     bool proposalBound() const { return proposal_bound_; }
+    bool connectionCheckRequired() const { return grant_check_required_; }
+    const std::optional<PublishedRecord>& publishedRecord() const { return published_record_; }
+    bool publicationRecovered() const { return publication_recovered_; }
     // "none" (no open proposal), "attached", or why Field has not kept the
     // registered IDL yet (its refusal code). Shown to the user; never blocks.
     const std::string& idlStatus() const { return idl_status_; }
@@ -108,7 +112,7 @@ public:
     // Asks Field for account identity and Testimonial proposal permission.
     bool connect()
     {
-        if (stage_ != Stage::Idle)
+        if (stage_ != Stage::Idle || uncertain_attempt_ || grant_check_required_)
             return fail("already_connecting");
         const auto ack = client_.requestConnection(
             {Capability::AccountIdentityRead, Capability::PublicProgramPropose});
@@ -135,11 +139,24 @@ public:
         switch (std::get<1>(outcome).status) {
         case ConnectionStatus::Pending:
             return ok();
-        case ConnectionStatus::Approved:
-            stage_ = Stage::Connected;
-            if (!loadAccounts())
-                return false;
+        case ConnectionStatus::Approved: {
+            // Do not expose a composer after an approved connection until
+            // the current grant list and durable request lookup succeed.
+            // A failed account read remains in Check connection.
+            const auto listed=client_.getAccounts();
+            if(const auto* error=std::get_if<Error>(&listed))return fail(error->code);
+            auto current=publicAccounts(std::get<1>(listed));
+            if(current.empty()){
+                const auto pending=client_.getPendingProgramCall(kProgramId);
+                if(const auto* error=std::get_if<Error>(&pending))return fail(error->code);
+                if(std::get<1>(pending))return fail("connection_request_unresolved");
+                accounts_.clear();selected_.clear();connection_id_.clear();
+                stage_=Stage::Idle;return ok();
+            }
+            accounts_=std::move(current);
+            stage_=Stage::Connected;
             return recoverPending();
+        }
         case ConnectionStatus::Rejected:
         case ConnectionStatus::Expired:
             stage_ = Stage::Idle;
@@ -152,23 +169,48 @@ public:
     // a revoked account disappears and a stale selection is dropped.
     bool loadAccounts()
     {
-        if (stage_ == Stage::Idle || stage_ == Stage::AwaitingConnection)
-            return fail("not_connected");
+        // Refreshing grants is not an escape hatch from an unresolved or
+        // unknown proposal. Preserve the exact selected/request binding.
+        if (stage_ != Stage::Connected && stage_ != Stage::Rejected && stage_ != Stage::Published)
+            return fail("selection_locked");
+        if(uncertain_attempt_) return fail("selection_locked");
         const auto listed = client_.getAccounts();
         if (const auto* e = std::get_if<Error>(&listed))
-            return fail(e->code);
-        accounts_.clear();
-        for (const Account& account : std::get<1>(listed))
-            if (account.kind == AccountKind::Public)
-                accounts_.push_back(account.accountId);
-        if (!selected_.empty() && !isAuthorized(selected_))
-            selected_.clear();
+            return fail(e->code); // no positive evidence of missing grant
+        auto current=publicAccounts(std::get<1>(listed));
+        const bool selected_missing=!selected_.empty()&&
+            std::find(current.begin(),current.end(),selected_)==current.end();
+        if(current.empty()||selected_missing||grant_check_required_) {
+            // Only enter the reconnect path after a successful current-scope
+            // grant absence read, and a successful lookup with no visible
+            // pending request. The lookup is grant-scoped: this is not proof
+            // that revoked grants had no records. Reconnect must check
+            // again after Field grants access, before compose is enabled.
+            grant_check_required_=true;
+            const auto pending=client_.getPendingProgramCall(kProgramId);
+            if(const auto* error=std::get_if<Error>(&pending))return fail(error->code);
+            if(std::get<1>(pending))return fail("connection_request_unresolved");
+            // Never discard a locally unresolved attempt. The allowed
+            // stages above are terminal or have no attempted proposal.
+            if((stage_==Stage::Published&&!published_record_)||
+                (stage_==Stage::Connected&&!request_id_.empty()))
+                return fail("connection_request_unresolved");
+            if(current.empty()||selected_missing){
+                request_id_.clear();expected_instruction_.clear();expected_zone_.clear();
+                selected_.clear();connection_id_.clear();idl_status_="none";
+                published_record_.reset();publication_recovered_=false;
+                proposal_bound_=false;
+                stage_=current.empty()?Stage::Idle:Stage::Connected;
+            }
+            grant_check_required_=false;
+        }
+        accounts_=std::move(current);
         return ok();
     }
 
     bool selectAccount(const std::string& account_id)
     {
-        if (stage_ != Stage::Connected && stage_ != Stage::Rejected)
+        if (grant_check_required_ || (stage_ != Stage::Connected && stage_ != Stage::Rejected))
             return fail("selection_locked");
         if (!isAuthorized(account_id))
             return fail("account_not_authorized");
@@ -180,6 +222,7 @@ public:
     bool propose(const std::string& zone_id, const std::string& text,
                  const std::string& username)
     {
+        if (grant_check_required_) return fail("connection_check_required");
         if (stage_ != Stage::Connected && stage_ != Stage::Rejected)
             return fail(stage_ == Stage::Unknown ? "outcome_unknown_do_not_resend"
                                                  : "proposal_in_progress");
@@ -190,6 +233,7 @@ public:
         const auto instruction = encodeInstruction(text, username, now_ms_());
         if (!instruction)
             return fail("testimonial_text_invalid");
+        published_record_.reset();publication_recovered_=false;
         const auto queued = client_.requestProgramCall(ProgramIntent{
             selected_, zone_id, std::string(kProgramId), *instruction});
         if (const auto* e = std::get_if<Error>(&queued)) {
@@ -220,6 +264,7 @@ public:
     bool refreshStatus()
     {
         if (uncertain_attempt_) return recoverUncertain();
+        if(grant_check_required_)return fail("connection_check_required");
         if (request_id_.empty() && !recoverPending())
             return false;
         if (request_id_.empty())
@@ -227,6 +272,9 @@ public:
         const auto outcome = client_.getTransactionStatus(request_id_);
         if (const auto* e = std::get_if<Error>(&outcome))
             return fail(e->code);   // the stage is kept: nothing is resent
+        if(std::get<1>(outcome).requestId!=request_id_)return fail("proposal_recovery_unverified");
+        const bool was_recovered=publication_recovered_;
+        published_record_.reset();publication_recovered_=false;
         switch (std::get<1>(outcome).status) {
         case TransactionStatus::Pending:
         case TransactionStatus::InWalletReview:
@@ -240,11 +288,13 @@ public:
         case TransactionStatus::Included: {
             stage_=Stage::Included;
             const auto& proof=std::get<1>(outcome).programReadback;
-            if(proof&&proof->programId==kProgramId&&proof->zoneId==kTestnetZoneId&&
+            const auto record=proof?decodeRecordHex(proof->stateHex):std::nullopt;
+            if(proof&&record&&proof->programId==kProgramId&&proof->zoneId==kTestnetZoneId&&
                 isAuthorized(proof->accountId)&&proof->stateHex==proof->instructionHex&&
-                canonicalRecordHex(proof->stateHex)&&
                 (expected_instruction_.empty()||(expected_instruction_==proof->instructionHex&&expected_zone_==proof->zoneId&&selected_==proof->accountId))){
                 selected_=proof->accountId;stage_=Stage::Published;
+                published_record_=*record;
+                publication_recovered_=was_recovered||expected_instruction_.empty();
             }
             break;
         }
@@ -256,6 +306,12 @@ public:
     }
 
 private:
+    static std::vector<std::string> publicAccounts(const std::vector<Account>& listed){
+        std::vector<std::string> out;
+        for(const auto& account:listed)
+            if(account.kind==AccountKind::Public)out.push_back(account.accountId);
+        return out;
+    }
     bool recoverUncertain()
     {
         // Only the current selected public account may be considered. The
@@ -276,16 +332,18 @@ private:
         // ID alone, even for an apparently pending call, cannot bind the
         // lost ACK to its instruction. Never attach, adopt or unlock it.
         const auto& proof=result.programReadback;
+        const auto record=proof?decodeRecordHex(proof->stateHex):std::nullopt;
         if (result.requestId!=*id || result.status!=TransactionStatus::Included ||
-            !proof || proof->programId!=kProgramId || proof->zoneId!=expected_zone_ ||
+            !proof || !record || proof->programId!=kProgramId || proof->zoneId!=expected_zone_ ||
             proof->zoneId!=kTestnetZoneId || proof->accountId!=selected_ ||
-            proof->instructionHex!=expected_instruction_ || proof->stateHex!=expected_instruction_ ||
-            !canonicalRecordHex(proof->stateHex))
+            proof->instructionHex!=expected_instruction_ || proof->stateHex!=expected_instruction_)
             return fail("proposal_recovery_unverified");
         request_id_=*id;
         uncertain_attempt_=false;
         proposal_bound_=true;
         stage_=Stage::Published;
+        published_record_=*record;
+        publication_recovered_=true;
         return ok();
     }
 
@@ -342,6 +400,9 @@ private:
     std::string idl_status_ = "none";
     bool uncertain_attempt_ = false;
     bool proposal_bound_ = false;
+    bool grant_check_required_ = false;
+    std::optional<PublishedRecord> published_record_;
+    bool publication_recovered_=false;
 };
 
 } // namespace field::testimonial

@@ -13,6 +13,8 @@
 #include <QJsonDocument>
 #include <QRemoteObjectPendingReply>
 #include <QThread>
+#include <QScopeGuard>
+#include <QVector>
 
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -266,6 +268,106 @@ bool CliSession::waitIdle()
     }, m_timeoutMs);
 }
 
+// A yielded private-entry scan can be between RPCs (all ordinary busy flags
+// false), and initial zone preview is asynchronous. Neither implies fresh
+// private state. Keep the CLI's explicit sync bounded and scoped to the
+// selected account, wallet and exact verified zone. No approval is attempted
+// here, and the only sync requested is the backend's ordinary read-side scan.
+bool CliSession::syncVerifiedPrivate(CommandResult& failure)
+{
+    const QString storage = m_backend->storagePath(), account = m_backend->accountId();
+    const auto scopeMatches = [&] {
+        return m_backend->walletState() == QStringLiteral("open") &&
+            m_backend->accountKind() == QStringLiteral("private") &&
+            m_backend->storagePath() == storage && m_backend->accountId() == account &&
+            !storage.isEmpty() && isHexId(account);
+    };
+    const auto zoneVerified = [&] {
+        const auto zone = parseObject(m_backend->zoneBindingJson());
+        // The backend already validates and projects this object (no raw ok flag).
+        return zone.value("code") == QJsonValue(QStringLiteral("zone_already_bound")) &&
+            zone.value("pendingReopen") == QJsonValue(false) &&
+            isHexId(zone.value("zoneId").toString());
+    };
+    QElapsedTimer timer; timer.start();
+    const auto remaining = [&] { return qMax(0, m_timeoutMs - int(timer.elapsed())); };
+    const auto boundedBarrier = [&] {
+        const int ms = remaining();
+        if (ms <= 0) return false;
+        auto reply = m_backend->ping();
+        return reply.waitForFinished(ms) && !reply.error();
+    };
+    const auto idle = [&] {
+        return !m_backend->walletBusy() && !m_backend->walletSwitchBusy() &&
+            !m_backend->accountBusy() && !m_backend->executionStatusPending() &&
+            !m_backend->backgroundSyncInFlight() && !m_backend->privateScanInFlight() &&
+            !m_backend->assetsRefreshInFlight();
+    };
+    bool changed = !scopeMatches();
+    QString verifiedZone = zoneVerified() ? m_backend->zoneBindingJson() : QString();
+    bool requested = false, sawScan = false;
+    const auto observe = [&] {
+        if (!scopeMatches() || (!verifiedZone.isEmpty() && m_backend->zoneBindingJson() != verifiedZone))
+            changed = true;
+        else if (verifiedZone.isEmpty() && zoneVerified())
+            verifiedZone = m_backend->zoneBindingJson(); // first verified scope, never replace it
+        if (requested && m_backend->privateScanInFlight()) sawScan = true;
+    };
+    QVector<QMetaObject::Connection> guards;
+    guards << QObject::connect(m_backend, &FieldWalletBackendReplica::storagePathChanged, m_backend, observe)
+           << QObject::connect(m_backend, &FieldWalletBackendReplica::accountIdChanged, m_backend, observe)
+           << QObject::connect(m_backend, &FieldWalletBackendReplica::accountKindChanged, m_backend, observe)
+           << QObject::connect(m_backend, &FieldWalletBackendReplica::walletStateChanged, m_backend, observe)
+           << QObject::connect(m_backend, &FieldWalletBackendReplica::zoneBindingJsonChanged, m_backend, observe)
+           << QObject::connect(m_backend, &FieldWalletBackendReplica::privateScanInFlightChanged, m_backend, observe);
+    const auto disconnect = qScopeGuard([&] { for (const auto& guard : guards) QObject::disconnect(guard); });
+    const auto failSync = [&](int code, const QString& reason) {
+        failure = fail(code, reason, {{"accountId", account}});
+        return false;
+    };
+    if (changed)
+        return failSync(kRefused, QStringLiteral("private_sync_scope_changed"));
+    if (!zoneVerified()) {
+        m_backend->refreshZoneBinding();
+        if (!boundedBarrier() || !waitUntil([&] { return changed || zoneVerified(); }, remaining()))
+            return failSync(kTimeout, QStringLiteral("private_zone_unverified"));
+    }
+    if (changed || !zoneVerified())
+        return failSync(kRefused, QStringLiteral("private_sync_scope_changed"));
+    observe();
+    if (changed)
+        return failSync(kRefused, QStringLiteral("private_sync_scope_changed"));
+    // Let an already-started entry scan finish or yield before requesting
+    // one explicit scan. Do not send a second sync into an active lease.
+    if (!waitUntil([&] { return changed || idle(); }, remaining()))
+        return failSync(kTimeout, QStringLiteral("private_sync_timeout"));
+    if (changed)
+        return failSync(kRefused, QStringLiteral("private_sync_scope_changed"));
+    const double beforeSync = m_backend->privateLastSyncedMs();
+    requested = true;
+    m_backend->syncPrivateBalance();
+    if (!boundedBarrier())
+        return failSync(kTimeout, QStringLiteral("private_sync_timeout"));
+    const auto verifiedComplete = [&] {
+        // A no-op sync, stale persisted timestamp, or yielded partial must
+        // not be treated as this command's completed synchronization.
+        return idle() && m_backend->privateSyncState() == QStringLiteral("synced") &&
+            m_backend->privateLastSyncedMs() > 0 &&
+            (sawScan || m_backend->privateLastSyncedMs() > beforeSync) &&
+            !m_backend->syncIncomplete() && m_backend->walletError().isEmpty();
+    };
+    if (!waitUntil([&] {
+            return changed || verifiedComplete() ||
+                (idle() && m_backend->privateSyncState() == QStringLiteral("failed"));
+        }, remaining()))
+        return failSync(kTimeout, QStringLiteral("private_sync_timeout"));
+    if (changed)
+        return failSync(kRefused, QStringLiteral("private_sync_scope_changed"));
+    if (!verifiedComplete())
+        return failSync(kRefused, QStringLiteral("private_sync_unverified"));
+    return true;
+}
+
 QString CliSession::usageError(const QStringList& args)
 {
     if (args.isEmpty()) return QStringLiteral("no_command");
@@ -424,10 +526,13 @@ CommandResult CliSession::balance(const QStringList& args)
     // A private balance is read after synchronizing private state.
     bool privateSynced = false;
     if (m_backend->accountKind() == QStringLiteral("private")) {
-        m_backend->syncPrivateBalance();
-        if (!barrier() || !waitIdle())
-            return fail(kTimeout, QStringLiteral("private_sync_timeout"));
-        privateSynced = m_backend->walletError().isEmpty();
+        if (!syncVerifiedPrivate(failure))
+            return failure;
+        const QString value = m_backend->balanceRaw();
+        if (!m_backend->assetsRefreshError().isEmpty() ||
+            (value != QStringLiteral("0") && nativeAmountHex(value).isEmpty()))
+            return fail(kRefused, QStringLiteral("private_balance_unverified"));
+        privateSynced = true;
     }
     return ok({{"accountId", m_backend->accountId()},
                {"privateStateSynced", privateSynced},
@@ -769,9 +874,8 @@ CommandResult CliSession::sendReviewed(const QStringList& args)
         return fail(kUsage, QStringLiteral("invalid_shielding_fee_buffer"));
     if (senderKind == QStringLiteral("private")) {
         // Private routes need synchronized private state (Field Core checks).
-        m_backend->syncPrivateBalance();
-        if (!barrier() || !waitIdle())
-            return fail(kTimeout, QStringLiteral("private_sync_timeout"));
+        if (!syncVerifiedPrivate(failure))
+            return failure;
     }
 
     if (keys)
@@ -895,9 +999,8 @@ CommandResult CliSession::approveReviewed(const QStringList& args)
         return failure;
     const QString senderKind = m_backend->accountKind();
     if (senderKind == QStringLiteral("private")) {
-        m_backend->syncPrivateBalance();
-        if (!barrier() || !waitIdle())
-            return fail(kTimeout, QStringLiteral("private_sync_timeout"));
+        if (!syncVerifiedPrivate(failure))
+            return failure;
     }
     m_backend->resumePendingWalletSend(requestId);
     if (!barrier() || !waitUntil([this] { return !m_backend->sendBusy(); }, m_timeoutMs))

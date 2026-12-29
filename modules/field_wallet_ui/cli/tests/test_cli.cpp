@@ -575,6 +575,96 @@ private slots:
         QCOMPARE(st.walletExecutes, 1);
     }
 
+    // Entry can be idle while the async verified-zone preview is pending.
+    // A partial scan then yields to another batch; only complete evidence is
+    // eligible for this command's private balance.
+    void privateBalanceWaitsForVerifiedZoneAndCompletedScan() {
+        auto& st = account_test::state;
+        const QString privateId(64, 'b');
+        st.inventories[st.storage].append(account_test::account(privateId, "private"));
+        st.deferZonePreview = true;
+        st.deferAutoSync = true;
+        st.autoSyncReply = account_test::encode({{"ok",true},{"syncComplete",false},{"code","sync_partial"},
+            {"scanProgress",QJsonObject{{"startBlock",41},{"scannedBlock",42},{"targetBlock",43}}}});
+        restartBackend();
+        bool zoneReleased=false, partialReleased=false, completeReleased=false;
+        QTimer delivery;
+        delivery.setInterval(120);
+        connect(&delivery,&QTimer::timeout,this,[&]{
+            if(!zoneReleased && !st.pendingZonePreviews.empty()){
+                zoneReleased=true; st.deferZonePreview=false;
+                auto callbacks=std::move(st.pendingZonePreviews); st.pendingZonePreviews.clear();
+                for(auto& cb:callbacks) cb();
+            }else if(st.pendingAutoSync){
+                if(!partialReleased){
+                    partialReleased=true;
+                    st.autoSyncReply=account_test::encode({{"ok",true},{"syncComplete",true},
+                        {"privateSync",QJsonObject{{"state","synced"},{"lastSyncedMs",1700000000001.0},{"lastSyncedBlock",43}}},
+                        {"scanProgress",QJsonObject{{"startBlock",42},{"scannedBlock",43},{"targetBlock",43}}}});
+                }else{
+                    completeReleased=true; st.deferAutoSync=false;
+                }
+                auto cb=std::move(st.pendingAutoSync); st.pendingAutoSync={}; cb();
+            }
+        });
+        delivery.start();
+        CliSession cli(replica.get(),3000);
+        const auto result=run(cli,"balance "+privateId);
+        delivery.stop();
+        QVERIFY(zoneReleased && partialReleased && completeReleased);
+        QCOMPARE(result.code,int(field_cli::kOk));
+        QCOMPARE(result.json.value("privateStateSynced").toBool(),true);
+        QCOMPARE(result.json.value("accountId").toString(),privateId);
+        QCOMPARE(result.json.value("balanceBaseUnits").toString(),QString("22"));
+        QCOMPARE(st.walletExecutes,0);
+    }
+
+    void privateBalanceAndSendRefuseUnverifiedZone() {
+        auto& st=account_test::state;
+        const QString privateId(64,'b');
+        st.inventories[st.storage].append(account_test::account(privateId,"private"));
+        st.deferZonePreview=true;
+        restartBackend();
+        CliSession cli(replica.get(),300);
+        const auto result=run(cli,"balance "+privateId);
+        QVERIFY(result.code!=field_cli::kOk);
+        QVERIFY(!result.json.value("privateStateSynced").toBool());
+        QCOMPARE(st.autoSyncs,0);
+        const auto prepared=run(cli,"send --from "+privateId+" --to "+publicId+" --amount 1");
+        QVERIFY(prepared.json.value("error").toString()!="approval_required");
+        QCOMPARE(st.walletExecutes,0);
+        QCOMPARE(st.deshieldingPrepares,0);
+    }
+
+    void privateBalanceRejectsScopeSwitchDuringZoneWait() {
+        auto& st=account_test::state;
+        const QString privateId(64,'b');
+        st.inventories[st.storage].append(account_test::account(privateId,"private"));
+        st.deferZonePreview=true;
+        restartBackend();
+        QTimer::singleShot(100,this,[&]{ backend->selectAccount(publicId); });
+        CliSession cli(replica.get(),1200);
+        const auto result=run(cli,"balance "+privateId);
+        QCOMPARE(result.json.value("error").toString(),QString("private_sync_scope_changed"));
+        QVERIFY(!result.json.value("privateStateSynced").toBool());
+        QCOMPARE(st.autoSyncs,0);
+        QCOMPARE(st.walletExecutes,0);
+    }
+
+    void privateBalanceRefusesMalformedScanEvenWhenIdle() {
+        auto& st=account_test::state;
+        const QString privateId(64,'b');
+        st.inventories[st.storage].append(account_test::account(privateId,"private"));
+        st.autoSyncReply=account_test::encode({{"ok",true},{"syncComplete",true}});
+        restartBackend();
+        CliSession cli(replica.get(),1000);
+        const auto result=run(cli,"balance "+privateId);
+        QVERIFY(result.code!=field_cli::kOk);
+        QVERIFY(!result.json.value("privateStateSynced").toBool());
+        QVERIFY(st.autoSyncs>0);
+        QCOMPARE(st.walletExecutes,0);
+    }
+
     void incompleteReceiveKeysAreRefusedAndPublicDefaultsToUnsignedQuote() {
         QTemporaryDir session;
         auto& st = account_test::state;

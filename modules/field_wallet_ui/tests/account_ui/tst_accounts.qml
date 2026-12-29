@@ -750,6 +750,8 @@ Item {
             var approve = findChild(panel, "approveConnectionButton")
             verify(approve !== null)
             verify(!approve.enabled)
+            compare(approve.visualRole, "secondary")
+            compare(approve.background.color, Qt.color("#172C43"))
 
             var select = findChild(panel, "chooseConnectionAccountButton")
             verify(select !== null)
@@ -763,6 +765,10 @@ Item {
             compare(findChild(panel, "connectionChoiceAddress").text,
                 view.transactionDisplayAddress(panel.selectedAccount))
             tryCompare(approve, "enabled", true)
+            compare(approve.visualRole, "primary")
+            compare(approve.background.color, Qt.color("#52D2F1"))
+            compare(approve.contentItem.color, Qt.color("#060B15"))
+            verify(findChild(panel, "rejectConnectionButton").background.color !== approve.background.color)
 
             var reviewed = panel.reviewedSnapshot
             var requestId = panel.requestId
@@ -940,6 +946,8 @@ Item {
             for (var poll = 0; poll < 2; ++poll) {
                 fakeBackend.connectionBusy = true
                 compare(approve.enabled, false)
+                compare(approve.visualRole, "secondary")
+                compare(approve.background.color, Qt.color("#172C43"))
                 fakeBackend.connectionSnapshotJson = reviewed   // same text: no change
                 fakeBackend.connectionBusy = false
                 wait(20)
@@ -1879,26 +1887,36 @@ Item {
             var row=findChild(menu,"connectedAppsButton")
             var requestsButton=findChild(view,"pendingProviderApprovalButton")
             var oldWidth=fixture.width, oldSnapshot=fakeBackend.connectionSnapshotJson, oldApprovals=fakeBackend.approvalTransactionsJson
+            var oldWallets=fakeBackend.savedWalletsJson
+            var nameLabel=findChild(selector,"activeWalletNameLabel")
+            var zone=findChild(view,"lezZoneBadge")
             var snapshot={ok:true,walletScope:fakeBackend.storagePath,zoneId:"a".repeat(64),
                 generation:"1",sessionId:"c".repeat(32),requests:[],
                 apps:[{moduleName:"ExistingApp",moduleInstance:"1",grants:[{accountId:zerosId,accountKind:"public",
                     capabilities:["account.identity.read"]}]}]}
             try {
                 fakeBackend.approvalTransactionsJson="[]"
+                fakeBackend.savedWalletsJson=JSON.stringify([{walletId:"default",id:"default",
+                    name:"development",configPath:fakeBackend.configPath,storagePath:fakeBackend.storagePath}])
+                compare(view.currentWalletLabel,"development")
                 fakeBackend.connectionSnapshotJson=JSON.stringify(snapshot)
                 verify(!badge.visible && !row.requestAttention)
+                var inactiveWidth=selector.width
+                var zoneX=zone.x
                 compare(row.text,"Connected apps")
                 snapshot.requests=[{requestId:"b".repeat(32),moduleName:"Testimonial",moduleInstance:"",
                     capabilities:["account.identity.read"]}]
                 fakeBackend.connectionSnapshotJson=JSON.stringify(snapshot)
                 tryVerify(function(){return badge.visible && row.requestAttention})
                 compare(label.text,"1 request")
+                tryVerify(function(){return selector.width > inactiveWidth && !nameLabel.truncated})
+                compare(zone.x,zoneX)
                 compare(selector.background.border.color,Qt.color("#52D2F1"))
                 verify(row.text.indexOf("1 connection request")>=0)
                 verify(!requestsButton.pending) // transaction proposals are separate
                 fixture.width=660
                 revealInWallet(selector)
-                tryVerify(function(){return badge.width > 0 && badge.x+badge.width <= selector.contentItem.width})
+                tryVerify(function(){return badge.width > 0 && badge.x+badge.width <= selector.contentItem.width && !nameLabel.truncated})
                 mouseClick(selector);tryCompare(menu,"opened",true)
                 verify(row.requestAttention)
                 row.highlighted=true
@@ -1921,6 +1939,7 @@ Item {
                 menu.close();view.privacyMode=false;fixture.width=oldWidth
                 fakeBackend.connectionSnapshotJson=oldSnapshot
                 fakeBackend.approvalTransactionsJson=oldApprovals
+                fakeBackend.savedWalletsJson=oldWallets
             }
         }
 
@@ -2603,6 +2622,19 @@ Item {
                 mouseClick(findChild(view,"privateInboxButton"));tryCompare(popup,"opened",true)
                 var entries=findChild(popup,"privateInboxEntries");tryCompare(entries,"count",1)
                 compare(findChild(entries.itemAt(0),"privateInboxEntryAmount").text,"0.01 TKNA")
+                var entryAction=findChild(entries.itemAt(0),"privateInboxEntryButton")
+                compare(entryAction.visualRole,"primary")
+                compare(entryAction.background.color,Qt.color("#52D2F1"))
+                fakeBackend.privateReceiptBusy=true
+                tryVerify(function(){return !entryAction.enabled})
+                compare(entryAction.background.color,Qt.color("#172C43"))
+                fakeBackend.privateReceiptBusy=false
+                credit.reviewUnverified=true
+                fakeBackend.privateInboxJson=JSON.stringify({ok:true,accountId:zerosId,messages:[credit]})
+                tryCompare(findChild(entries.itemAt(0),"privateInboxEntryButton"),"visualRole","secondary")
+                delete credit.reviewUnverified
+                fakeBackend.privateInboxJson=JSON.stringify({ok:true,accountId:zerosId,messages:[credit]})
+                tryCompare(findChild(entries.itemAt(0),"privateInboxEntryButton"),"visualRole","primary")
                 popup.chooseEntry("57")
                 compare(findChild(popup,"privateReceiptAmountDisplay").text,"0.01 TKNA")
                 var exact=findChild(popup,"privateReceiptExactTokenAmount")
@@ -2678,7 +2710,7 @@ Item {
             fakeBackend.accountsJson=JSON.stringify([{accountId:zerosId,accountKind:"private",name:"Private"},
                 {accountId:sevensId,accountKind:"public",name:"Public"}])
             var def="aa".repeat(32), program="d7938095a321baf0b3acfd5837434c0694e32afeb3a948f1725fe3215997d6c9"
-            var credit={receivingAccount:zerosId,position:"57",status:"pending",amountBaseUnits:"5",
+            var credit={receivingAccount:zerosId,position:"9007199254740993",status:"pending",amountBaseUnits:"5",
                 creditKind:"token",tokenDefinition:def,tokenProgram:program,publicationCommitment:"ac".repeat(32)}
             fakeBackend.privateInboxJson=JSON.stringify({ok:true,accountId:zerosId,messages:[credit]})
             var inbox=findChild(view,"privateInboxButton")
@@ -2686,9 +2718,9 @@ Item {
             mouseClick(inbox)
             var popup=findChild(view,"privateInboxDialog")
             tryCompare(popup,"opened",true)
-            popup.chooseEntry("57")
+            popup.chooseEntry("9007199254740993")
             compare(view.receiptAmount(credit),"Token amount · precision unavailable")
-            var review={ok:true,accountId:zerosId,position:"57",payerId:sevensId,bufferPercent:"10",
+            var review={ok:true,accountId:zerosId,position:"9007199254740993",payerId:sevensId,bufferPercent:"10",
                 feeAtHead:"1000",reserveAtHead:"1000",maxFee:"1100",amountBaseUnits:"5",approvalDigest:"test",
                 creditKind:"token",tokenDefinition:def,tokenProgram:program,publicationCommitment:credit.publicationCommitment,
                 tokenTrust:{mutable:true,image:"ff".repeat(32)}}
@@ -2717,11 +2749,34 @@ Item {
             verify(findChild(view,"pendingProgramDetail").text.indexOf("Token claim · Token amount · precision unavailable")>=0)
             var tx="ef".repeat(32)
             fakeBackend.privateReceiptBusy=false;fakeBackend.privateReceiptReviewJson=""
-            fakeBackend.privateReceiptOutcomeJson=JSON.stringify({accountId:zerosId,position:"57",state:"included",txHash:tx})
-            fakeBackend.walletTransactionsJson=JSON.stringify([{requestId:"receipt:57",kind:"private_receipt",outcome:"applied",
+            fakeBackend.privateReceiptOutcomeJson=JSON.stringify({accountId:zerosId,position:"9007199254740993",state:"submitted",code:"",txHash:tx})
+            var pending={requestId:"receipt:9007199254740993",receiptPosition:"9007199254740993",kind:"private_receipt",outcome:"submitted",
                 accountId:zerosId,destinationAccountId:zerosId,feePayerId:sevensId,creditKind:"token",tokenDefinition:def,tokenProgram:program,
-                amountBaseUnits:"5",actualFee:"1",reportedRefund:"0",txHash:tx,pollable:false}])
+                amountBaseUnits:"5",txHash:"ee".repeat(32),pollable:false,receiptPollable:true}
+            fakeBackend.walletTransactionsJson=JSON.stringify([pending])
+            wait(50);verify(popup.opened && !popup.modal)
+            pending.txHash=tx;fakeBackend.walletTransactionsJson=JSON.stringify([pending])
             tryCompare(popup,"opened",false);tryCompare(findChild(view,"pendingProgramActivity"),"visible",false)
+            compare(view.visibleActivityEntries.length,1)
+            compare(view.visibleActivityEntries[0].outcome,"submitted")
+            var list=findChild(view,"activityList")
+            tryCompare(list,"count",1)
+            tryVerify(function(){return list.itemAtIndex(0)!==null})
+            var activityCheck=findChild(list.itemAtIndex(0),"activityCheckStatus")
+            tryVerify(function(){return activityCheck.visible && activityCheck.enabled})
+            var checks=fakeBackend.receiptChecks.length
+            activityCheck.clicked()
+            compare(fakeBackend.receiptChecks.length,checks+1)
+            compare(fakeBackend.receiptChecks[checks],[zerosId,"9007199254740993"])
+            compare(fakeBackend.polledRequest,"")
+            fakeBackend.accountId=sevensId;fakeBackend.accountKind="public"
+            compare(view.visibleActivityEntries.length,1)
+            compare(view.activityHeadlineAmount(pending),"")
+            tryVerify(function(){return !findChild(list.itemAtIndex(0),"activityCheckStatus").visible})
+            pending.outcome="applied";pending.receiptPollable=false;pending.actualFee="1";pending.reportedRefund="0"
+            fakeBackend.walletTransactionsJson=JSON.stringify([pending])
+            compare(view.visibleActivityEntries.length,1)
+            compare(view.visibleActivityEntries[0].outcome,"applied")
             fakeBackend.walletTransactionsJson="[]"
             popup.close()
             fakeBackend.releaseRoutesJson=savedRoutes

@@ -66,7 +66,12 @@ struct State {
     QString transactionsReply;
     bool deferTransactionList = false;
     std::function<void()> pendingTransactionList;
-    QString zonePreviewReply;
+    QString zonePreviewReply=encode({{"ok",true},{"code","zone_already_bound"},{"pendingReopen",false},
+        {"network","lez-testnet"},{"sequencer","https://testnet.lez.logos.co"},{"channelId",QString(64,'4')},
+        {"genesisHash",QString(64,'e')},{"zoneId",QString(64,'a')},{"source","verified from synthetic node"}});
+    bool deferZonePreview=false;
+    int zonePreviewCalls=0;
+    std::vector<std::function<void()>> pendingZonePreviews;
     int backupConfirms = 0;
     QString lastBackupPath;
     QString backupConfirmReply;
@@ -118,6 +123,7 @@ struct State {
     QString programQuoteReply;
     QString privateTokenExecuteReply;
     int privateTokenPrepares = 0, privateTokenReviews = 0, privateTokenExecutes = 0;
+    int privateTokenReviewTimeout = 0;
     int foreignPrivatePrepares = 0;
     QString lastForeignKeys;
     bool foreignSenderPrivate = false;
@@ -486,7 +492,10 @@ struct TestFieldWallet {
     template<class Callback>
     void wallet_zone_binding_previewAsyncResult(Callback cb, Timeout)
     {
-        cb(logos::AsyncResult<QString>{account_test::state.zonePreviewReply, {}});
+        auto& st=account_test::state;++st.zonePreviewCalls;
+        auto reply=st.zonePreviewReply;
+        if(st.deferZonePreview){st.pendingZonePreviews.push_back([cb,reply]{cb(logos::AsyncResult<QString>{reply,{}});});return;}
+        cb(logos::AsyncResult<QString>{reply, {}});
     }
 
     template<class Callback>
@@ -664,8 +673,9 @@ struct TestFieldWallet {
         account_test::state.pendingTokenLink=[cb,reply]() mutable {cb(logos::AsyncResult<QString>{reply,{}});};
     }
     template<class Callback>
-    void approval_review_owned_private_token_callAsyncResult(qulonglong, qulonglong, Callback cb, Timeout)
+    void approval_review_owned_private_token_callAsyncResult(qulonglong, qulonglong, Callback cb, Timeout timeout)
     {
+        account_test::state.privateTokenReviewTimeout=timeout.milliseconds;
         ++account_test::state.privateTokenReviews;
         cb(logos::AsyncResult<QString>{account_test::state.programQuoteReply, {}});
     }

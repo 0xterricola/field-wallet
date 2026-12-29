@@ -50,8 +50,15 @@ std::string Testimonial::run(Step step)
         {"selectedAccount", impl_->flow.selectedAccount()},
         {"requestId", impl_->flow.requestId()},
         {"proposalBound", impl_->flow.proposalBound()},
+        {"connectionCheckRequired", impl_->flow.connectionCheckRequired()},
         {"idlStatus", impl_->flow.idlStatus()},
-        {"recordVerified", impl_->flow.stage() == field::testimonial::Stage::Published}};
+        {"recordVerified", impl_->flow.stage() == field::testimonial::Stage::Published && impl_->flow.publishedRecord().has_value()}};
+    if(out["recordVerified"]==true){
+        const auto& record=*impl_->flow.publishedRecord();
+        out["publishedRecord"]={{"text",record.text},
+            {"username",record.username?nlohmann::json(*record.username):nlohmann::json(nullptr)},
+            {"recovered",impl_->flow.publicationRecovered()}};
+    }
     if (!ok)
         out["error"] = impl_->flow.lastError();
     return out.dump();

@@ -2401,6 +2401,10 @@ Rectangle {
         function onWalletPollBusyChanged() {
             if (!root.backend.walletPollBusy) root.checkingActivityRequestId = ""
         }
+        function onPrivateReceiptBusyChanged() {
+            if (!root.backend.privateReceiptBusy && root.checkingActivityRequestId.indexOf("receipt:") === 0)
+                root.checkingActivityRequestId = ""
+        }
     }
     function copyActivityValue(key, value) {
         if (privacyMode || !value)
@@ -2712,7 +2716,7 @@ Rectangle {
     function activityHeadlineAmount(entry) {
         if (privacyMode) return ""
         if (entry.kind === "private_receipt") return isReceiptFeePayerView(entry)
-            ? formatBaseUnits(entry.actualFee) : receiptAmount(entry)
+            ? entry.outcome === "submitted" ? "" : formatBaseUnits(entry.actualFee) : receiptAmount(entry)
         if (entry.tokenAction === "token_initialize") return activityFungibleSymbol(entry) || ""
         if (entry.tokenAction === "token_transfer") return activityTokenAmount(entry)
         if (entry.kind === "token_transfer") return fungibleAmountDisplay(le16ToDecimal(entry.amountLe16Hex), activityFungibleSymbol(entry))
@@ -2737,6 +2741,10 @@ Rectangle {
     }
     function activityDetail(entry) {
         if (entry.kind === "private_receipt") {
+            if (entry.outcome === "submitted")
+                return "Claim submitted · awaiting verified receipt and private sync. "
+                    + (isReceiptFeePayerView(entry) ? "Check from the receiving private account." :
+                       root.receiptAmount(entry) + " · Fee payer " + root.activityAccountLabel(entry.feePayerId))
             if (entry.outcome === "applied" && isReceiptFeePayerView(entry))
                 return "Paid " + root.formatBaseUnits(entry.actualFee) + " fee · "
                     + (entry.creditKind === "fee_refund" ? "Refund claim " : "Private claim ")
@@ -4582,7 +4590,13 @@ Rectangle {
             Button {
                 id: walletSelector
                 objectName: "activeWalletSelector"
-                Layout.preferredWidth: 210
+                // Grow toward the flexible spacer, not over the zone badge.
+                // Natural text width is independent of the arranged layout.
+                Layout.preferredWidth: Math.max(210, Math.ceil(walletNameLabel.implicitWidth
+                    + walletSelectorChevron.implicitWidth + leftPadding + rightPadding
+                    + 6 + (pendingConnection ? walletConnectionBadge.Layout.preferredWidth + 6 : 0)) + 2)
+                Layout.minimumWidth: walletSelectorChevron.implicitWidth + leftPadding + rightPadding
+                    + 6 + (pendingConnection ? walletConnectionBadge.Layout.preferredWidth + 6 : 0)
                 Layout.preferredHeight: 40
                 hoverEnabled: true
                 readonly property bool pendingConnection: connectedAppsPanel.pendingRequestCount > 0
@@ -4602,6 +4616,7 @@ Rectangle {
                 contentItem: RowLayout {
                     spacing: 6
                     Text {
+                        id: walletNameLabel
                         objectName: "activeWalletNameLabel"
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
@@ -4615,6 +4630,7 @@ Rectangle {
                         verticalAlignment: Text.AlignVCenter
                     }
                     Rectangle {
+                        id: walletConnectionBadge
                         objectName: "walletConnectionRequestBadge"
                         visible: walletSelector.pendingConnection
                         Layout.preferredWidth: Math.min(94, connectionBadgeText.implicitWidth + 12)
@@ -4638,6 +4654,7 @@ Rectangle {
                         }
                     }
                     Text {
+                        id: walletSelectorChevron
                         text: "▾"
                         color: root.primary
                         font.pixelSize: 12
@@ -5758,7 +5775,7 @@ Rectangle {
                                 Text {
                                     objectName: "pendingProgramTitle"
                                     text: root.pendingNativeSubmission && sendDialog.executionSubmittedExact
-                                        || root.pendingClaimSubmission && privateInboxDialog.claimAppliedExact
+                                        || root.pendingClaimSubmission && privateInboxDialog.claimHandoffExact
                                         ? "Verifying Activity update…" : "Pending · preparing / submitting"
                                     color: root.cyan
                                     font.pixelSize: 12
@@ -5773,8 +5790,10 @@ Rectangle {
                                             ? root.programPendingTerms : root.programPendingDescription(root.activeApproval))
                                         + "\n" + (root.pendingNativeSubmission && sendDialog.executionSubmittedExact
                                             ? "Submitted · waiting for Activity."
-                                            : root.pendingClaimSubmission && privateInboxDialog.claimAppliedExact
-                                            ? "Claim verified · waiting for Activity."
+                                            : root.pendingClaimSubmission && privateInboxDialog.claimHandoffExact
+                                            ? (privateInboxDialog.outcome.state === "included"
+                                                ? "Claim verified · waiting for Activity."
+                                                : "Claim submitted · waiting for Activity.")
                                             : "Awaiting submission confirmation. Keep Field Wallet open.")
                                     wrapMode: Text.WordWrap
                                     color: root.secondary
@@ -5927,14 +5946,22 @@ Rectangle {
                                     FieldActionButton {
                                         id: activityCheckButton
                                         objectName: "activityCheckStatus"
-                                        visible: modelData.pollable && root.isTxHash(modelData.txHash)
-                                        readonly property bool checking: !!root.backend && root.backend.walletPollBusy
-                                            && root.checkingActivityRequestId === String(modelData.requestId)
+                                        readonly property bool receiptCheck: modelData.kind === "private_receipt" &&
+                                            modelData.receiptPollable === true && modelData.outcome === "submitted" &&
+                                            root.liveAccountKind === "private" && root.liveAccountId.toLowerCase() === modelData.destinationAccountId &&
+                                            /^(0|[1-9][0-9]{0,19})$/.test(modelData.receiptPosition || "") &&
+                                            modelData.requestId === "receipt:" + modelData.receiptPosition
+                                        visible: (modelData.kind === "private_receipt" ? receiptCheck : modelData.pollable) && root.isTxHash(modelData.txHash)
+                                        readonly property bool checking: !!root.backend &&
+                                            (receiptCheck ? root.backend.privateReceiptBusy : root.backend.walletPollBusy) &&
+                                            root.checkingActivityRequestId === String(modelData.requestId)
                                         Layout.preferredWidth: 105
                                         Layout.preferredHeight: 26
                                         Layout.alignment: Qt.AlignRight
                                         text: checking ? "Checking…" : "Check status"
-                                        enabled: !!root.backend && !root.backend.walletPollBusy
+                                        enabled: !!root.backend && !root.backend.walletPollBusy && !root.backend.privateReceiptBusy
+                                            && (!receiptCheck || (!root.backend.privateInboxBusy && !root.backgroundSyncBusy
+                                                && !root.privateInboxCatchup && !root.pendingDashboardSubmission))
                                             && root.walletState === "open" && !root.privacyMode
                                         Accessible.name: "Check transaction status"
                                         Accessible.description: checking ? "Checking this transaction" : "Read the sequencer execution receipt"
@@ -5959,7 +5986,9 @@ Rectangle {
                                         }
                                         onClicked: {
                                             root.checkingActivityRequestId = String(modelData.requestId)
-                                            root.backend.pollWalletTransaction(Number(modelData.requestId))
+                                            if (receiptCheck)
+                                                root.backend.checkPrivateReceipt(modelData.destinationAccountId,modelData.receiptPosition)
+                                            else root.backend.pollWalletTransaction(Number(modelData.requestId))
                                         }
                                     }
                                     FieldActionButton {
@@ -14006,21 +14035,27 @@ Rectangle {
         property bool submitting: false
         property string submissionTerms: ""
         property bool submissionHandoffTimedOut: false
-        readonly property bool claimAppliedExact: !!outcome && outcome.state === "included" && root.isTxHash(outcome.txHash || "")
-        readonly property bool dashboardDetached: submitting && (busy || (!outcome || claimAppliedExact && !submissionHandoffTimedOut))
+        readonly property bool claimHandoffExact: !!outcome && root.isTxHash(outcome.txHash || "") &&
+            (outcome.state === "included" || (outcome.state === "submitted" && !outcome.code))
+        readonly property bool dashboardDetached: submitting && (busy || (!outcome || claimHandoffExact && !submissionHandoffTimedOut))
         function maybeFinishClaimHandoff() {
-            if(!opened || !claimAppliedExact || submissionHandoffTimedOut)return
+            if(!opened || !claimHandoffExact || submissionHandoffTimedOut || !matching)return
+            // Keep the temporary dashboard card until the exact same durable
+            // journal row appears. A hash alone or unrelated receipt is not enough.
             if(root.activityEntries.some(function(e){return e.requestId === "receipt:"+selectedPosition && e.kind==="private_receipt"
-                && e.destinationAccountId===expectedAccount && e.txHash===outcome.txHash && e.outcome==="applied"}))close()
+                && e.destinationAccountId===expectedAccount && (!payerId || e.feePayerId===payerId)
+                && e.txHash===outcome.txHash &&
+                (outcome.state==="included" ? e.outcome==="applied" :
+                 ["submitted","applied","reverted"].indexOf(e.outcome)>=0)}))close()
         }
-        onClaimAppliedExactChanged: if(claimAppliedExact)Qt.callLater(maybeFinishClaimHandoff)
+        onClaimHandoffExactChanged: if(claimHandoffExact)Qt.callLater(maybeFinishClaimHandoff)
         Connections {
             target: root
             function onActivityEntriesChanged() { Qt.callLater(privateInboxDialog.maybeFinishClaimHandoff) }
         }
         Timer {
             interval: 6000
-            running: privateInboxDialog.opened && privateInboxDialog.claimAppliedExact && !privateInboxDialog.submissionHandoffTimedOut
+            running: privateInboxDialog.opened && privateInboxDialog.claimHandoffExact && !privateInboxDialog.submissionHandoffTimedOut
             onTriggered: privateInboxDialog.submissionHandoffTimedOut=true
         }
         readonly property bool matching: root.liveAccountId.toLowerCase() === expectedAccount
@@ -14065,7 +14100,7 @@ Rectangle {
             if (!busy) Qt.callLater(function(){
                 if (busy) return
                 if (!matching && visible) close()
-                else if (!claimAppliedExact) submitting=false
+                else if (!claimHandoffExact) submitting=false
             })
         }
         // Start the scoped read before the opening transition paints an old list.
@@ -14268,6 +14303,8 @@ Rectangle {
                                     anchors.right: parent.right
                                     anchors.verticalCenter: parent.verticalCenter
                                     text: modelData.status === "pending" ? "Review" : "Details"
+                                    visualRole: enabled && modelData.status === "pending"
+                                        && modelData.reviewUnverified !== true && !root.privateInboxSyncStale ? "primary" : "secondary"
                                     enabled: privateInboxDialog.matching && !privateInboxDialog.busy
                                         && !root.privateInboxCatchup && !root.backgroundSyncBusy
                                         && !(root.backend && root.backend.privateInboxBusy)
@@ -18060,9 +18097,10 @@ Rectangle {
                             }
                         }
 
-                        FieldActionButton {
+                        DialogActionButton {
                             objectName: "approveConnectionButton"
                             text: "Approve"
+                            visualRole: enabled ? "primary" : "secondary"
                             enabled: connectedAppsPanel.reviewCurrent &&
                                      connectedAppsPanel.accountAvailable()
                             onClicked: {

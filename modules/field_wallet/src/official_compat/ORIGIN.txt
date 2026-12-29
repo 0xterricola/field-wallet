@@ -1,1 +1,9 @@
-Unmodified LEZ Core 0.8.1 marshalling helpers from 6f12c2528ac9c113fbc40853dcde10f4eb12dbb2; SPDX MIT OR Apache-2.0.
+Adapted from LEZ Core 0.8.1 marshalling helpers,
+logos-blockchain/logos-execution-zone-module revision
+6f12c2528ac9c113fbc40853dcde10f4eb12dbb2.
+Upstream copyright © 2025-2026 Logos; SPDX MIT OR Apache-2.0.
+Modified files: lez_core_ffi_marshalling.cpp and lez_core_ffi_marshalling.h.
+The initial copied files at Field revision 9184e10 differ from the
+9f2afbc versions (95 insertions, 39 deletions across the two files).
+The upstream LICENSE-MIT and LICENSE-APACHE are retained here.
+See THIRD_PARTY_NOTICES.md §1 for provenance.

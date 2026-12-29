@@ -1,6 +1,6 @@
 # Release notes: LP-0021 integration (unreleased)
 
-Field Wallet 0.2.0 is prepared, not yet published. Built on Field's adapter over unchanged official LEZ 3478211 (pinned by
+Field Wallet 0.2.0 is prepared, not yet published. Built on Field's single Rust WalletCore session over unchanged official LEZ 3478211 (pinned by
 official `lez_core` 0.8.1 `6f12c25`); no catalog `lez_core` dependency. The signed integration branch
 still requires final package/GUI acceptance and the catalog release process.
 
@@ -22,12 +22,12 @@ still requires final package/GUI acceptance and the catalog release process.
   rejected as an unknown outcome).
 - **CLI:** reviewed sends on every route (`--to-keys`,
   `--accept-max-charge`, `--accept-reserve`).
-- **Tokens:** transfer effect preview (asset, amount, recipient, program and
-  whether it is verified); writes stay off.
+- **Tokens:** ordinary Send/Receive, reviewed fungible holding initialization and transfers, public associated/direct holdings, private one-token holding and token-specific receive request. Six of seven journeys passed in ordinary testnet packages, including public-to-foreign-private and its exact token Inbox claim. The private-to-foreign-private journey and claim remain live pending. Canonical testnet mutable-program and linkability disclosures remain explicit.
 - **Private Receive:** wallet-only Inbox claim through Field's adapter;
   ordinary packages passed official-testnet acceptance 2026-12-25 for both
-  foreign-private routes (receipt-identity constraint recorded in
-  PRIVATE_RECEIVE.md). PR #101 remains a separate upstream wrapper.
+  native foreign-private routes on the earlier position-only receipt path.
+  Current exact-message fungible-token claim passed live; exact-message native retest remains pending (PRIVATE_RECEIVE.md).
+  PR #101 remains a separate upstream wrapper.
 - **Program calls:** reviewed generic public calls execute through Field's
   adapter over unchanged official LEZ 0.4.1; the standalone Core 0.8.1
   generic interface stays closed. Live Testimonial publication passed in
@@ -55,7 +55,7 @@ still requires final package/GUI acceptance and the catalog release process.
   use the network quote plus a configurable buffer (10% default); private
   fees remain reserves, not enforceable maximums. Generic program quotes
   remain unavailable on stock Core. See [fee review](NATIVE_SEND_FEE_REVIEW.md).
-- Typed token initialization, all seven user journeys, token-specific receive requests and exact Inbox claims need final ordinary-package live acceptance. First credit to an unadmitted
+- Final token acceptance still requires private-to-foreign-private send and its separate exact recipient claim. Ordinary-package evidence covers initialization, link preparation and six of seven transfer journeys; see the [canonical matrix](RELEASE_CAPABILITIES.md#fungible-token-acceptance-official-testnet-ordinary-basecamp). First credit to an unadmitted
   external account through Field and resumable restore need upstream changes
   (`docs/OFFICIAL_CORE_BLOCKERS.md`). Verified execution receipts and actual
   receipt gas are adapter-supported when available, with Gas used, Estimated

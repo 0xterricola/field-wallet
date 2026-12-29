@@ -200,6 +200,26 @@ int main() {
     assert(!restarted->recoverKeylessForeignPreview(*req));
     assert(!restarted->beginForeignPrivateExecution(*req,i,*approval));
     assert(!restarted->beginProgramExecution(*req,i.root,*approval));
+    {
+        char temp[]="/tmp/field-private-foreign-preflight-XXXXXX";assert(::mkdtemp(temp));
+        const auto dir=std::filesystem::canonical(temp);
+        auto row=q;row.wallet_storage_path=(dir/"wallet.json").string();
+        row.account_kind=AccountKind::Private;row.token_route=kForeignPrivateSource;
+        TransactionState scoped;scoped.initialize(dir);
+        const auto rid=scoped.createProgramCallReview(row).id;assert(rid);
+        auto certified=[&](){return scoped.certifiedUnsignedPrivateForeign(*rid,row.wallet_storage_path,row.program_zone_id);};
+        assert(certified());
+        assert(!scoped.certifiedUnsignedReceiveLink(*rid,row.wallet_storage_path,row.program_zone_id));
+        assert(!scoped.certifiedUnsignedPrivateForeign(*rid,row.wallet_storage_path,"wrong"));
+        assert(scoped.beginOwnedPrivatePreview(*rid));assert(!certified());
+        assert(scoped.completeOwnedPrivatePreview(*rid));assert(certified());
+        auto exact=p;exact.root.identity.request_id=*rid;exact.root.identity.wallet_scope_hash=sha256Hex(row.wallet_storage_path);
+        ForeignPrivateFreshQuote evidence{{exact.root.identity,exact.root.height,90,exact.root.wire_bytes,exact.root.reserve_at_head,"150",true,true,true,true},
+            envelope,true,true,true,true,true,true,false};
+        assert(recordAttempt(dir,exact,*digest(exact),exact,evidence,true,true));
+        assert(!certified());
+        std::filesystem::remove_all(dir); // disposable synthetic fixture only
+    }
     p.native_claim_count=5; p.native_claim_amount="1"; assert(!digest(p));
     // Wallet-only reviewed private holder initialization paid by another
     // public account. Native cap; no token transfer/mint.
@@ -230,6 +250,31 @@ int main() {
     auto l=q;l.token_route=kReceiveLinkRoute;l.token_receive_request.clear();l.token_receive_request_sha256.clear();
     l.program_instruction_hex=link.root.identity.instruction_hex;
     auto lid=links.createProgramCallReview(l);assert(lid&&*lid==1);
+    assert(retryReceiveLinkPreflight(false,true,"token_quote_head_changed",0,true));
+    assert(retryReceiveLinkPreflight(false,true,"token_quote_private_sync_needed",1,true));
+    assert(!retryReceiveLinkPreflight(true,true,"token_quote_head_changed",0,true));
+    assert(!retryReceiveLinkPreflight(false,false,"token_quote_head_changed",0,true));
+    assert(!retryReceiveLinkPreflight(false,true,"token_fee_review_changed",0,true));
+    assert(!retryReceiveLinkPreflight(false,true,"token_quote_head_changed",2,true));
+    assert(!retryReceiveLinkPreflight(false,true,"token_quote_head_changed",0,false));
+    {
+        char temp[]="/tmp/field-receive-link-preflight-XXXXXX";assert(::mkdtemp(temp));
+        const auto dir=std::filesystem::canonical(temp);
+        auto row=l;row.wallet_storage_path=(dir/"wallet.json").string();
+        TransactionState state;state.initialize(dir);
+        const auto rid=state.createProgramCallReview(row).id;assert(rid);
+        auto certified=[&](){return state.certifiedUnsignedReceiveLink(*rid,row.wallet_storage_path,row.program_zone_id);};
+        assert(certified());
+        assert(!state.certifiedUnsignedReceiveLink(*rid,row.wallet_storage_path,"wrong"));
+        assert(state.beginOwnedPrivatePreview(*rid));assert(!certified());
+        assert(state.completeOwnedPrivatePreview(*rid));assert(certified());
+        auto exact=link;exact.root.identity.request_id=*rid;exact.root.identity.wallet_scope_hash=sha256Hex(row.wallet_storage_path);
+        auto evidence=ReceiveLinkFreshQuote{{exact.root.identity,10,90,200,"100","150",true,true,true,true},
+            true,true,true,true,true,true};
+        assert(recordAttempt(dir,exact,*digest(exact),exact,evidence,true,true));
+        assert(!certified());
+        std::filesystem::remove_all(dir); // disposable synthetic fixture only
+    }
     auto lr=transactionStoreFromJsonString(transactionStoreToJsonString(links));assert(lr);
     assert(!lr->beginReceiveLinkExecution(*lid,link,*ld));
     assert(lr->beginOwnedPrivatePreview(*lid));

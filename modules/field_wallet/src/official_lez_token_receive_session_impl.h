@@ -127,6 +127,10 @@ inline bool fillAsyncRootQuote(generic_approval::Review& root,const FeeReview& f
         return false;
     return generic_approval::reviewValid(root);
 }
+// Read-only ancestry check. The payer is the already-verified historical
+// initialization payer, not a new signer or fee authority.
+inline std::optional<FieldTokenReceiveInit> makeReceiveInit(const std::string&,const std::string&,
+    const std::string&,const std::string&,const token_review::TokenTrust&,const std::vector<uint8_t>&);
 inline TransferReply Session::foreignInvokeLocked(const ForeignPrepared& prepared,const ForeignTokenRequest& request,
     bool dry,uint64_t gas,const std::string& maximum,const std::function<bool()>& barrier){
     using namespace marshalling;using namespace token_review;
@@ -150,8 +154,22 @@ inline TransferReply Session::foreignInvokeLocked(const ForeignPrepared& prepare
         for(unsigned n=0;n<16;++n)fee.max_fee.data[n]=uint8_t(*cap>>(8*n));
     }else if(!dry)return ownedPrivateFailure("async_token_fee_invalid");
     FfiFeeState actual{};
-    if(rust::feeState(handle_,&actual)!=FfiOperationError_Success||
-        feeStateToJson(actual)!=feeStateToJson(prepared.state)||(priv&&!ownedPrivateSyncLocked(actual))||!barrier())
+    if(rust::feeState(handle_,&actual)!=FfiOperationError_Success)
+        return ownedPrivateFailure("async_token_context_changed");
+    if(priv&&request.caller_key=="wallet:token"){
+        uint64_t height=0;uint8_t head[32]{};
+        if(field_session_head_identity(handle_,&height,&head)!=FIELD_SESSION_SUCCESS||height!=actual.height)
+            return ownedPrivateFailure("token_quote_fee_state_unavailable");
+        if(height>prepared.evidence.head_height){
+            auto init=makeReceiveInit(zone_,request.definition,request.recipient,intent.init_payer,intent.trust,prepared.packed);
+            if(init&&field_session_token_head_descendant(handle_,&*init,prepared.evidence.head_height,
+                &prepared.evidence.head_hash,height,&head)==FIELD_SESSION_SUCCESS)
+                return ownedPrivateFailure("token_quote_head_changed");
+        }
+        if(height!=prepared.evidence.head_height||std::memcmp(head,prepared.evidence.head_hash,32))
+            return ownedPrivateFailure("async_token_context_changed");
+    }
+    if(feeStateToJson(actual)!=feeStateToJson(prepared.state)||(priv&&!ownedPrivateSyncLocked(actual))||!barrier())
         return ownedPrivateFailure("async_token_context_changed");
     const auto opts=rust::options(fee,dry);FieldSendResult raw{};
     auto transport=field_session_token_foreign_send(handle_,&r,&opts,&raw);auto code=rust::stockCode(transport,raw);
@@ -176,13 +194,36 @@ inline Session::ForeignPrepared Session::foreignQuoteLocked(const ForeignTokenRe
     if(!hexToBytes32(request.source,&source)||!hexToBytes32(request.recipient,&recipient)||
         !hexToBytes32(std::string(kTokenDeployment.program),&program)||!hexToBytes32(request.definition,&definition)||
         request.source==request.recipient||request.recipient==request.definition)return out;
-    FfiFeeState before{};if(rust::feeState(handle_,&before)!=FfiOperationError_Success||
-        (priv&&!ownedPrivateSyncLocked(before)))return out;
-    auto common=tokenCommonLocked(current,true);if(!common||request.accepts_mutable!=(common->trust.category==kMutableTestnet))return out;
+    const bool scoped=priv&&request.caller_key=="wallet:token";
+    FfiFeeState before{};uint64_t before_height=0;uint8_t before_head[32]{};
+    if(rust::feeState(handle_,&before)!=FfiOperationError_Success){
+        out.reply.refusal="token_quote_fee_state_unavailable";return out;
+    }
+    if(priv&&!ownedPrivateSyncLocked(before)){
+        uint64_t tip=0,synced=0;
+        out.reply.refusal=rust::tip(handle_,&tip)==FfiOperationError_Success&&
+            rust::synced(handle_,&synced)==FfiOperationError_Success&&tip==before.height&&synced<tip
+            ?"token_quote_private_sync_needed":"token_quote_fee_state_unavailable";return out;
+    }
+    if(scoped&&(field_session_head_identity(handle_,&before_height,&before_head)!=FIELD_SESSION_SUCCESS||
+        before_height!=before.height)){out.reply.refusal="token_quote_fee_state_unavailable";return out;}
+    auto common=tokenCommonLocked(current,true);
+    if(!common||request.accepts_mutable!=(common->trust.category==kMutableTestnet)){
+        out.reply.refusal="token_deployment_unverified";return out;
+    }
     FieldSessionStatus verification=FIELD_SESSION_INVALID_INPUT;
     auto evidence=verifyLinkLocked(request.link,request.definition,common->trust,pinned,&verification);
-    if(!evidence||evidence->head_height!=before.height||bytesToHex(evidence->recipient,32)!=request.recipient){
-        if(verification==FIELD_SESSION_HISTORY_PENDING||verification==FIELD_SESSION_HEAD_ADVANCED)out.reply.operation=ownedPrivateFailure("recipient_verification_in_progress");
+    if(!evidence||evidence->head_height!=before.height||bytesToHex(evidence->recipient,32)!=request.recipient||
+        (scoped&&std::memcmp(evidence->head_hash,before_head,32))){
+        if(verification==FIELD_SESSION_HISTORY_PENDING||verification==FIELD_SESSION_HEAD_ADVANCED)
+            out.reply.operation=ownedPrivateFailure("recipient_verification_in_progress");
+        else if(scoped&&evidence&&evidence->head_height>before_height&&bytesToHex(evidence->recipient,32)==request.recipient){
+            auto init=makeReceiveInit(zone_,request.definition,request.recipient,bytesToHex(evidence->init_payer,32),common->trust,common->packed);
+            if(init&&field_session_token_head_descendant(handle_,&*init,before_height,&before_head,
+                evidence->head_height,&evidence->head_hash)==FIELD_SESSION_SUCCESS&&current())
+                out.reply.refusal="token_quote_head_changed";
+        }
+        if(out.reply.refusal.empty())out.reply.refusal="ata_private_receiver_unverified";
         return out;
     }
     FfiAccountList inventory{};if(rust::listAccounts(handle_,&inventory)!=FfiOperationError_Success)return out;
@@ -201,9 +242,26 @@ inline Session::ForeignPrepared Session::foreignQuoteLocked(const ForeignTokenRe
     if(!holding||!transfer||std::memcmp(holding->definition_id.data(),definition.data,32)||
         std::lexicographical_compare(holding->quantity_le.rbegin(),holding->quantity_le.rend(),transfer->amount_le.rbegin(),transfer->amount_le.rend()))return out;
     FfiU128 balance{};FfiFeeState after{};
-    if(rust::balance(handle_,&source,!priv,&balance.data)!=FfiOperationError_Success||
-        rust::feeState(handle_,&after)!=FfiOperationError_Success||feeStateToJson(before)!=feeStateToJson(after)||
-        (priv&&!ownedPrivateSyncLocked(after))||!current())return out;
+    if(rust::balance(handle_,&source,!priv,&balance.data)!=FfiOperationError_Success){
+        out.reply.refusal="token_quote_balance_unavailable";return out;
+    }
+    if(rust::feeState(handle_,&after)!=FfiOperationError_Success){
+        out.reply.refusal="token_quote_fee_state_unavailable";return out;
+    }
+    if(scoped){
+        uint64_t height=0;uint8_t head[32]{};
+        if(field_session_head_identity(handle_,&height,&head)!=FIELD_SESSION_SUCCESS||height!=after.height){
+            out.reply.refusal="token_quote_fee_state_unavailable";return out;
+        }
+        if(height>before_height){
+            auto init=makeReceiveInit(zone_,request.definition,request.recipient,bytesToHex(evidence->init_payer,32),common->trust,common->packed);
+            if(init&&field_session_token_head_descendant(handle_,&*init,before_height,&before_head,height,&head)==FIELD_SESSION_SUCCESS&&current())
+                out.reply.refusal="token_quote_head_changed";
+            return out;
+        }
+        if(height!=before_height||std::memcmp(head,before_head,32))return out;
+    }
+    if(feeStateToJson(before)!=feeStateToJson(after)||(priv&&!ownedPrivateSyncLocked(after))||!current())return out;
     ForeignPrivateIntent i;
     i.root.identity={request.request_id,request.session_generation,request.caller_key,scope_hash_,zone_,request.source,
         std::string(kTokenDeployment.program),std::string(kTokenDeployment.image),std::string(kIdlSha256),loaderBytesHex(plan->message),
@@ -213,21 +271,31 @@ inline Session::ForeignPrepared Session::foreignQuoteLocked(const ForeignTokenRe
     i.init_payer=bytesToHex(evidence->init_payer,32);i.init_commitment=bytesToHex(evidence->commitment,32);
     i.verified_head=bytesToHex(evidence->head_hash,32);i.history_hash=bytesToHex(evidence->history_hash,32);
     i.delivery=priv?"sealed":"clear";i.recovery_bound=!priv&&evidence->recovery_bound;i.definition_state_hash=programArtifactSha256(def->data);i.trust=common->trust;i.accepts_async=true;i.accepts_mutable=request.accepts_mutable;i.accepts_reserve=priv;
-    if(!tokenNonceAvailable(storage_dir_,i.root.identity,priv))return out;
+    if(!tokenNonceAvailable(storage_dir_,i.root.identity,priv)){
+        out.reply.refusal="token_nonce_already_attempted";return out;
+    }
     if(pinned){
         auto comparison=i;comparison.root=pinned->root;comparison.root.identity=i.root.identity;
         comparison.native_claim_count=pinned->native_claim_count;comparison.native_claim_amount=pinned->native_claim_amount;
         // Rust has independently verified the reviewed history prefix against
         // this exact coherent descendant; normalize only those moving fields.
         comparison.verified_head=pinned->verified_head;comparison.history_hash=pinned->history_hash;
-        if(canonicalTerms(comparison)!=canonicalTerms(*pinned))return out;
+        if(canonicalTerms(comparison)!=canonicalTerms(*pinned)){
+            out.reply.refusal="token_context_changed";return out;
+        }
     }
     out.packed=std::move(common->packed);out.evidence=*evidence;out.state=after;out.balance=u128LeToDecimal(balance.data);
     out.reply.review=i;
     out.reply.operation=foreignInvokeLocked(out,request,true,pinned?pinned->root.gas_limit:0,
         pinned?pinned->root.approved_maximum:"",[&]{return current()&&preview();});
     out.reply.review.reset();
-    if(!out.reply.operation.attempted||!out.reply.operation.session_usable||out.reply.operation.error!=FfiOperationError_Success)return out;
+    if(!out.reply.operation.attempted){
+        const auto raw=nlohmann::json::parse(out.reply.operation.payload,nullptr,false);
+        if(raw.is_object()&&raw.value("error",std::string{})=="token_quote_head_changed")
+            out.reply.refusal="token_quote_head_changed";
+        return out;
+    }
+    if(!out.reply.operation.session_usable||out.reply.operation.error!=FfiOperationError_Success)return out;
     auto q=parseFeeReview(out.reply.operation.payload);
     auto raw=nlohmann::json::parse(out.reply.operation.payload,nullptr,false);
     if(!q.review||!raw.is_object()||!raw.contains("dry_run")||
@@ -236,7 +304,9 @@ inline Session::ForeignPrepared Session::foreignQuoteLocked(const ForeignTokenRe
     if(priv){std::string count;if(!detail::read(raw["dry_run"],"claims",count,isU64Decimal)||
         !detail::read(raw["dry_run"],"swept",swept,isU128Decimal))return out;claims=std::stoull(count);}
     const bool proof=priv||!evidence->recovery_bound;
-    if(!fillAsyncRootQuote(i.root,*q.review,after,out.balance,buffer,priv,proof,pinned?&pinned->root:nullptr,claims,swept,out.reply.next_reserve))return out;
+    if(!fillAsyncRootQuote(i.root,*q.review,after,out.balance,buffer,priv,proof,pinned?&pinned->root:nullptr,claims,swept,out.reply.next_reserve)){
+        out.reply.refusal="token_fee_review_changed";return out;
+    }
     i.native_claim_count=claims;i.native_claim_amount=swept;
     if(!canonicalTerms(i)||!current())return out;
     out.reply.fresh={{i.root.identity,i.root.height,
@@ -246,7 +316,9 @@ inline Session::ForeignPrepared Session::foreignQuoteLocked(const ForeignTokenRe
         out.reply.fresh.reviewed_prefix_verified=true;out.reply.fresh.reviewed_head=pinned->verified_head;
         out.reply.fresh.reviewed_history=pinned->history_hash;out.reply.fresh.reviewed_height=pinned->root.height;
         auto approved=digest(*pinned);
-        if(!approved||refusal(*pinned,*approved,i,out.reply.fresh,false,true,true,request.accepts_mutable))return out;
+        if(!approved||refusal(*pinned,*approved,i,out.reply.fresh,false,true,true,request.accepts_mutable)){
+            out.reply.refusal="token_fee_review_changed";return out;
+        }
     }
     out.reply.review=i;
     return out;
@@ -313,9 +385,15 @@ inline TransferReply Session::linkInvokeLocked(const LinkPrepared& prepared,cons
         for(unsigned n=0;n<16;++n)fee.max_fee.data[n]=uint8_t(*cap>>(8*n));
     }else if(!dry)return ownedPrivateFailure("receive_link_fee_invalid");
     FfiFeeState latest{};uint64_t height=0;uint8_t head[32]{};
-    if(rust::feeState(handle_,&latest)!=FfiOperationError_Success||feeStateToJson(latest)!=feeStateToJson(prepared.state)||
-        !ownedPrivateSyncLocked(latest)||field_session_head_identity(handle_,&height,&head)!=FIELD_SESSION_SUCCESS||
-        height!=latest.height||bytesToHex(head,32)!=i.verified_head||!barrier())
+    if(rust::feeState(handle_,&latest)!=FfiOperationError_Success||
+        field_session_head_identity(handle_,&height,&head)!=FIELD_SESSION_SUCCESS||height!=latest.height)
+        return ownedPrivateFailure("token_quote_fee_state_unavailable");
+    FfiBytes32 old{};
+    if(height>prepared.state.height&&hexToBytes32(i.verified_head,&old)&&
+        field_session_token_head_descendant(handle_,&*init,prepared.state.height,&old.data,height,&head)==FIELD_SESSION_SUCCESS)
+        return ownedPrivateFailure("token_quote_head_changed");
+    if(feeStateToJson(latest)!=feeStateToJson(prepared.state)||!ownedPrivateSyncLocked(latest)||
+        bytesToHex(head,32)!=i.verified_head||!barrier())
         return ownedPrivateFailure("receive_link_context_changed");
     const auto opts=rust::options(fee,dry);FieldSendResult raw{};
     auto transport=field_session_token_receive_init(handle_,&*init,&opts,&raw);auto code=rust::stockCode(transport,raw);
@@ -336,9 +414,22 @@ inline Session::LinkPrepared Session::linkQuoteLocked(const ReceiveLinkRequest& 
         !hexToBytes32(std::string(kTokenDeployment.program),&program)||request.holder==request.payer||
         request.holder==request.definition||request.payer==request.definition)return out;
     FfiFeeState before{};uint64_t height=0;uint8_t head[32]{};
-    if(rust::feeState(handle_,&before)!=FfiOperationError_Success||!ownedPrivateSyncLocked(before)||
-        field_session_head_identity(handle_,&height,&head)!=FIELD_SESSION_SUCCESS||height!=before.height)return out;
-    auto common=tokenCommonLocked(current,true);if(!common||request.accepts_mutable!=(common->trust.category==kMutableTestnet))return out;
+    if(rust::feeState(handle_,&before)!=FfiOperationError_Success){
+        out.reply.refusal="token_quote_fee_state_unavailable";return out;
+    }
+    if(!ownedPrivateSyncLocked(before)){
+        uint64_t tip=0,synced=0;
+        out.reply.refusal=rust::tip(handle_,&tip)==FfiOperationError_Success&&
+            rust::synced(handle_,&synced)==FfiOperationError_Success&&tip==before.height&&synced<tip
+            ?"token_quote_private_sync_needed":"token_quote_fee_state_unavailable";return out;
+    }
+    if(field_session_head_identity(handle_,&height,&head)!=FIELD_SESSION_SUCCESS||height!=before.height){
+        out.reply.refusal="token_quote_fee_state_unavailable";return out;
+    }
+    auto common=tokenCommonLocked(current,true);
+    if(!common||request.accepts_mutable!=(common->trust.category==kMutableTestnet)){
+        out.reply.refusal="token_deployment_unverified";return out;
+    }
     FfiAccountList inventory{};
     if(rust::listAccounts(handle_,&inventory)!=FfiOperationError_Success)return out;
     struct Free{FfiAccountList* a;~Free(){rust::freeAccounts(a);}} free{&inventory};
@@ -362,9 +453,20 @@ inline Session::LinkPrepared Session::linkQuoteLocked(const ReceiveLinkRequest& 
     auto plan=buildTokenInitializationPlan(request.holder,request.definition,std::string(kTokenDeployment.program));
     if(!payer_state||!def||!plan||!decodeTokenDefinition(def->data,TokenDefinitionLayout::ActorV04))return out;
     FfiU128 funds{};FfiFeeState after{};uint64_t after_height=0;uint8_t after_head[32]{};
-    if(rust::balance(handle_,&payer,true,&funds.data)!=FfiOperationError_Success||
-        rust::feeState(handle_,&after)!=FfiOperationError_Success||feeStateToJson(before)!=feeStateToJson(after)||
-        field_session_head_identity(handle_,&after_height,&after_head)!=FIELD_SESSION_SUCCESS||after_height!=height||
+    if(rust::balance(handle_,&payer,true,&funds.data)!=FfiOperationError_Success){
+        out.reply.refusal="token_quote_balance_unavailable";return out;
+    }
+    if(rust::feeState(handle_,&after)!=FfiOperationError_Success||
+        field_session_head_identity(handle_,&after_height,&after_head)!=FIELD_SESSION_SUCCESS||after_height!=after.height){
+        out.reply.refusal="token_quote_fee_state_unavailable";return out;
+    }
+    if(after_height>height){
+        auto init=makeReceiveInit(zone_,request.definition,request.holder,request.payer,common->trust,common->packed);
+        if(init&&field_session_token_head_descendant(handle_,&*init,height,&head,after_height,&after_head)==FIELD_SESSION_SUCCESS)
+            out.reply.refusal="token_quote_head_changed";
+        return out;
+    }
+    if(feeStateToJson(before)!=feeStateToJson(after)||after_height!=height||
         std::memcmp(head,after_head,32)||!ownedPrivateSyncLocked(after)||!current())return out;
     ReceiveLinkIntent i;
     i.root.identity={request.request_id,request.session_generation,"wallet:token",scope_hash_,zone_,request.payer,
@@ -373,7 +475,9 @@ inline Session::LinkPrepared Session::linkQuoteLocked(const ReceiveLinkRequest& 
     i.holder=request.holder;i.definition=request.definition;i.holder_default_state_hash=programArtifactSha256(std::vector<uint8_t>{});
     i.definition_state_hash=programArtifactSha256(def->data);i.verified_head=bytesToHex(head,32);i.trust=common->trust;
     i.accepts_linkage=true;i.accepts_mutable=request.accepts_mutable;
-    if(!tokenNonceAvailable(storage_dir_,i.root.identity,false))return out;
+    if(!tokenNonceAvailable(storage_dir_,i.root.identity,false)){
+        out.reply.refusal="token_nonce_already_attempted";return out;
+    }
     if(pinned){
         FfiBytes32 old_head{};
         auto init=makeReceiveInit(zone_,request.definition,request.holder,request.payer,common->trust,common->packed);
@@ -385,14 +489,22 @@ inline Session::LinkPrepared Session::linkQuoteLocked(const ReceiveLinkRequest& 
         }
         auto comparison=i;comparison.root=pinned->root;comparison.root.identity=i.root.identity;
         comparison.verified_head=pinned->verified_head;
-        if(canonicalTerms(comparison)!=canonicalTerms(*pinned))return out;
+        if(canonicalTerms(comparison)!=canonicalTerms(*pinned)){
+            out.reply.refusal="token_fee_review_changed";return out;
+        }
     }
     out.packed=std::move(common->packed);out.state=after;out.balance=u128LeToDecimal(funds.data);
     out.reply.review=i;
     out.reply.operation=linkInvokeLocked(out,request,true,pinned?pinned->root.gas_limit:0,
         pinned?pinned->root.approved_maximum:"",[&]{return current()&&preview();});
     out.reply.review.reset();
-    if(!out.reply.operation.attempted||!out.reply.operation.session_usable||out.reply.operation.error!=FfiOperationError_Success)return out;
+    if(!out.reply.operation.attempted){
+        const auto raw=nlohmann::json::parse(out.reply.operation.payload,nullptr,false);
+        if(raw.is_object()&&raw.value("error",std::string{})=="token_quote_head_changed")
+            out.reply.refusal="token_quote_head_changed";
+        return out;
+    }
+    if(!out.reply.operation.session_usable||out.reply.operation.error!=FfiOperationError_Success)return out;
     auto q=parseFeeReview(out.reply.operation.payload);auto raw=nlohmann::json::parse(out.reply.operation.payload,nullptr,false);
     if(!q.review||!raw.is_object()||!raw.contains("dry_run")||
         raw["dry_run"].value("fee_state",nlohmann::json{})!=feeStateToJson(after))return out;
@@ -404,7 +516,9 @@ inline Session::LinkPrepared Session::linkQuoteLocked(const ReceiveLinkRequest& 
         out.reply.fresh.reviewed_ancestor_verified=true;out.reply.fresh.reviewed_head=pinned->verified_head;
         out.reply.fresh.reviewed_height=pinned->root.height;
         auto approved=digest(*pinned);
-        if(!approved||refusal(*pinned,*approved,i,out.reply.fresh,false,true,true,request.accepts_mutable))return out;
+        if(!approved||refusal(*pinned,*approved,i,out.reply.fresh,false,true,true,request.accepts_mutable)){
+            out.reply.refusal="token_fee_review_changed";return out;
+        }
     }
     out.reply.review=i;
     return out;

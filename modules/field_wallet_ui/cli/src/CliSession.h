@@ -30,6 +30,7 @@ private:
     bool barrier();
     bool waitUntil(const std::function<bool()>& done, int timeoutMs);
     bool waitIdle();
+    bool syncVerifiedPrivate(CommandResult& failure);
     CommandResult status();
     CommandResult wallets();
     CommandResult accounts();

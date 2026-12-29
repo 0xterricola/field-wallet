@@ -143,6 +143,30 @@ private slots:
         QCOMPARE(testimonial_test::state.calls.count("propose"), 1);
     }
 
+    void verifiedRecordAndConnectionCheckDoNotEnableProposal() {
+        TestimonialBackend b;
+        auto& st=testimonial_test::state;
+        auto terminal=QJsonDocument::fromJson(reply("published",true,{},kA,"21",true).toUtf8()).object();
+        terminal["recordVerified"]=true;
+        terminal["publishedRecord"]=QJsonObject{{"text","<b>Exact on-chain text</b>"},{"username","user"},{"recovered",true}};
+        st.reply=QString::fromUtf8(QJsonDocument(terminal).toJson(QJsonDocument::Compact));
+        b.refreshState();
+        QCOMPARE(shown(b).value("publishedRecord").toObject().value("text").toString(),QString("<b>Exact on-chain text</b>"));
+        terminal["connectionCheckRequired"]=true;
+        terminal["ok"]=false;terminal["error"]="connection_request_unresolved";
+        st.reply=QString::fromUtf8(QJsonDocument(terminal).toJson(QJsonDocument::Compact));
+        b.loadAccounts();QVERIFY(shown(b).value("connectionCheckRequired").toBool());
+        b.connectApp();b.selectAccount(kA);b.propose("new","");
+        QVERIFY(!st.calls.contains("connect")&&!st.calls.contains("select_account")&&!st.calls.contains("propose"));
+        st.reply=R"({"ok":true,"stage":"idle","accounts":[],"selectedAccount":"","requestId":"","recordVerified":false,"connectionCheckRequired":false})";
+        b.loadAccounts();
+        QCOMPARE(shown(b).value("stage").toString(),QString("idle"));
+        QVERIFY(!shown(b).contains("publishedRecord"));
+        QCOMPARE(st.calls.count("connect"),0);
+        st.reply=reply("awaiting_connection");b.connectApp();
+        QCOMPARE(st.calls.count("connect"),1);
+    }
+
     void malformedRepliesAreNeverShownAsState() {
         TestimonialBackend b;
         testimonial_test::state.reply = reply("connected");
@@ -166,7 +190,16 @@ private slots:
         auto validPublished = [&] { return isValidTestimonialState(QString::fromUtf8(QJsonDocument(published).toJson(QJsonDocument::Compact))); };
         QVERIFY(!validPublished());
         published.insert("recordVerified", true);
+        QVERIFY(!validPublished()); // exact content is required for published
+        QJsonObject record{{"text","<b>Verified content</b>"},{"username",QJsonValue(QJsonValue::Null)},{"recovered",true}};
+        published.insert("publishedRecord",record);
         QVERIFY(validPublished());
+        auto invalidRecord=record;invalidRecord["text"]=QString(513,'x');
+        published["publishedRecord"]=invalidRecord;QVERIFY(!validPublished());
+        invalidRecord=record;invalidRecord["username"]="";published["publishedRecord"]=invalidRecord;QVERIFY(!validPublished());
+        invalidRecord=record;invalidRecord.remove("username");published["publishedRecord"]=invalidRecord;QVERIFY(!validPublished());
+        invalidRecord=record;invalidRecord["recovered"]="true";published["publishedRecord"]=invalidRecord;QVERIFY(!validPublished());
+        published["publishedRecord"]=record;QVERIFY(validPublished());
         published.insert("requestId", "021");
         QVERIFY(!validPublished());
         published.insert("requestId", "21");

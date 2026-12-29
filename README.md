@@ -31,8 +31,7 @@
 Field runs inside Basecamp as two Logos modules: `field_wallet` (Core) and
 `field_wallet_ui` (view). It keeps password-encrypted software wallets with several public
 and private accounts, with keys stored locally. Other Basecamp apps can ask, with your
-approval, to see an account or to propose a transfer or program call. Field holds its own
-wallet session through a Field-owned adapter over the unchanged official LEZ 0.4.1 C ABI
+approval, to see an account or to propose a transfer or program call. Field holds one Rust wallet session through a Field-owned adapter over unchanged official LEZ 0.4.1 WalletCore APIs
 (`3478211`, the revision pinned by official `lez_core` 0.8.1); it does not share a
 `lez_core` module session. Field handles the wallet lifecycle, accounts, app permissions
 and the approval boundary. The standalone official Core 0.8.1 generic interface drops
@@ -71,7 +70,7 @@ signer; verify them against the final publication before installing.
 - **Apps:** apps connect with least-privilege, wallet- and zone-bound scopes. Private accounts
   need a separate approval. App transfer proposals are reviewed in Send and approved once;
   apps never sign or submit ([provider](docs/PROVIDER.md), [SDK](sdk/cpp/README.md)).
-- **Tokens:** tracked holdings and reviewed initialization/transfers on public and owned private accounts. Ordinary-package live acceptance is pending; [token trust and limits](docs/TOKENS.md).
+- **Tokens:** tracked fungible holdings, public associated/direct holdings and private token-specific receiving. Six of seven transfer journeys passed in ordinary-package testnet walkthroughs, including a public-to-foreign-private transfer and its exact Inbox claim. Private-to-foreign-private transfer and claim remain pending. [Token trust and limits](docs/TOKENS.md).
 - **CLI:** `field-wallet-cli` sends on every route, with the same reviews
   ([CLI](docs/CLI.md)).
 
@@ -81,7 +80,7 @@ Feature-by-feature status and evidence: [docs/RELEASE_CAPABILITIES.md](docs/RELE
 claims native credits in Inbox using an owned public fee payer. Ordinary Basecamp packages
 passed official-testnet acceptance for both foreign-private routes on 2026-12-25. See
 [Private Receive](docs/PRIVATE_RECEIVE.md) for the evidence and the remaining
-receipt-identity constraint.
+historical receipt-identity limitation and the current exact selected claim path.
 
 ## Limits and open gates
 
@@ -90,7 +89,7 @@ actor-authorized program calls (`c4a403de` is not in 0.8.1). Field keeps that
 route closed and uses its own adapter over unchanged official LEZ 0.4.1 for
 reviewed generic public calls. Open items, kept explicit
 ([details](docs/OFFICIAL_CORE_BLOCKERS.md)):
-- ordinary-package token initialization, token-specific receive request, all seven transfer journeys and exact Inbox claim acceptance;
+- final ordinary-package token acceptance: six of seven journeys passed at earlier signed checkpoints, private-to-foreign-private and its exact Inbox claim remain pending; token initialization and receive-link preparation have earlier live evidence ([matrix](docs/RELEASE_CAPABILITIES.md#fungible-token-acceptance-official-testnet-ordinary-basecamp));
 - Testimonial V2 publication: live publication passed through the adapter in
   guarded acceptance; final manual acceptance of the ordinary user packages,
   including the signed compact review UI, is pending
@@ -124,7 +123,7 @@ a mitigation, not resumable restore.
 ## Architecture
 
 ```text
-FieldWalletView.qml → field_wallet_ui (Qt backend) → field_wallet (Core) → Field-owned adapter → official LEZ 0.4.1 C ABI → LEZ sequencer
+FieldWalletView.qml → field_wallet_ui (Qt backend) → field_wallet (Core) → Field-owned Rust WalletCore → official LEZ 0.4.1 APIs → LEZ sequencer
                                                           ↑
                          Basecamp apps (Field Provider SDK): authenticated provider calls
 ```

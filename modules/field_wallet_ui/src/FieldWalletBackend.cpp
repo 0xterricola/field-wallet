@@ -394,7 +394,7 @@ FieldWalletBackend::FieldWalletBackend(
     setPrivateReceiptReviewJson(QString());
     setPrivateReceiptOutcomeJson(QString());
     setPrivateReceiptBusy(false);
-    connect(this, &FieldWalletBackend::zoneBindingJsonChanged, this, [this] { resetPrivateCatchup(); });
+    connect(this, &FieldWalletBackend::zoneBindingJsonChanged, this, [this] { privateZoneChanged(); });
     connect(this, &FieldWalletBackend::accountIdChanged, this, [this] { invalidatePrivateInboxSyncRefresh(); invalidatePrivateInbox(); });
     connect(this, &FieldWalletBackend::accountKindChanged, this, [this] { invalidatePrivateInboxSyncRefresh(); invalidatePrivateInbox(); });
     connect(this, &FieldWalletBackend::storagePathChanged, this, [this] { invalidatePrivateInboxSyncRefresh(); invalidatePrivateInbox(); });
@@ -460,6 +460,50 @@ void FieldWalletBackend::resetPrivateCatchup()
     setPrivateScanProgressJson(QString());
 }
 
+bool FieldWalletBackend::privateZoneVerified() const
+{
+    QJsonObject zone;
+    return parseObject(zoneBindingJson(),zone) &&
+        zone.value("code")==QJsonValue("zone_already_bound") &&
+        zone.value("pendingReopen")==QJsonValue(false) &&
+        isHex64(zone.value("zoneId").toString());
+}
+
+void FieldWalletBackend::privateZoneChanged()
+{
+    // Also distinguish A→B→A transitions from an uninterrupted A scan.
+    ++m_autoSyncGeneration;
+    resetPrivateCatchup();
+    if(walletState()!=QStringLiteral("open")||accountKind()!=QStringLiteral("private")||
+       !accountsLoaded()||accountId().isEmpty())return;
+    // The UI's verified zone presentation is part of scan/Inbox scope.
+    // A late preview must not promote an old scan into a newly known or
+    // changed zone. Recheck only after the current operation has finished.
+    m_privateScanUnverified=true;
+    m_privateEntryPending=true;
+    m_accountDisplayPending=true;
+    m_dashboardReadinessPending=false;
+    if(!m_dashboardLoadTimer.isValid())m_dashboardLoadTimer.start();
+    setBalanceRaw(QString());
+    // Cancel only ordinary scoped asset projections here, not a distinct
+    // account/asset-refresh operation that still owns its completion gate.
+    if(!assetsRefreshInFlight()&&(!accountBusy()||privateScanInFlight())){
+        ++m_assetRefreshGeneration;++m_autoTrackGeneration;
+        m_autoTrackInFlight=false;
+        setTrackedAssetsJson(QStringLiteral("[]"));
+        setTrackedAssetsLoaded(false);
+    }
+    setPrivateSyncState(QStringLiteral("syncing"));
+    const auto generation=m_autoSyncGeneration;
+    const auto account=accountId(),storage=storagePath(),zone=zoneBindingJson();
+    QTimer::singleShot(0,this,[this,generation,account,storage,zone]{
+        if(generation!=m_autoSyncGeneration||account!=accountId()||
+           storage!=storagePath()||zone!=zoneBindingJson()||!m_privateEntryPending)return;
+        maybeStartAccountDisplay();
+        if(m_privateEntryPending)scheduleAutoSync(5000);
+    });
+}
+
 void FieldWalletBackend::scheduleAutoSync(int delay_ms)
 {
     if (m_autoSyncTimer && (!m_foregroundActive || m_autoSyncAwaitingStatus) && walletState() == QStringLiteral("open"))
@@ -504,7 +548,8 @@ bool FieldWalletBackend::applyPrivateScanProgress(const QJsonObject& result, qin
 bool FieldWalletBackend::autoSyncAllowed() const
 {
     if (walletState() != QStringLiteral("open") || storagePath().isEmpty() ||
-        accountKind() != QStringLiteral("private") || m_foregroundActive ||
+        accountKind() != QStringLiteral("private") || m_foregroundActive || privateScanInFlight() ||
+        (m_zonePreviewInFlight && m_zonePreviewGeneration==m_dashboardContextGeneration) ||
         m_executionStatusInFlight || m_autoSyncAwaitingStatus || walletPollBusy() || !accountsLoaded() || syncIncomplete() ||
         walletBusy() || walletSwitchBusy() || accountBusy() || zoneBindingBusy() ||
         sendBusy() || sendReviewBusy() || sendCancelBusy() || sendRecoveryBusy() ||
@@ -540,6 +585,13 @@ void FieldWalletBackend::runAutoSync()
             scheduleAutoSync(60 * 1000);   // try again later; not a failure
         return;
     }
+    if(!privateZoneVerified()){
+        m_privateEntryPending=true;m_accountDisplayPending=true;
+        m_privateScanUnverified=true;setPrivateSyncState(QStringLiteral("syncing"));
+        maybeStartAccountDisplay();
+        if(m_privateEntryPending)scheduleAutoSync(5000);
+        return;
+    }
     const quint64 generation = m_autoSyncGeneration;
     const QString expectedStorage = storagePath();
     const QString expectedAccount = accountId(), expectedZone = zoneBindingJson();
@@ -564,8 +616,9 @@ void FieldWalletBackend::runAutoSync()
             }
             setBackgroundSyncInFlight(m_autoSyncAwaitingStatus);
             if (generation != m_autoSyncGeneration || storagePath() != expectedStorage ||
-                accountId() != expectedAccount || zoneBindingJson() != expectedZone) {
+                accountId() != expectedAccount || zoneBindingJson() != expectedZone || !privateZoneVerified()) {
                 refreshExecutionAvailability();
+                if(m_privateEntryPending)scheduleAutoSync(5000);
                 return;
             }
             // Async status is recovered after every completion, never while
@@ -1381,6 +1434,18 @@ void FieldWalletBackend::maybeStartAccountDisplay()
         // a current wallet scans zero blocks. Wall-clock freshness isn't a
         // statement about current chain state. Never overlap a reviewed send.
         if(!autoSyncAllowed())return;
+        if(!privateZoneVerified()){
+            // Initial wallet/account entry may precede the asynchronous
+            // zone preview. Never assume its empty scope is verified.
+            m_privateScanUnverified=true;
+            setPrivateSyncState(QStringLiteral("syncing"));
+            refreshZoneBinding();
+            if(!privateZoneVerified()){
+                scheduleAutoSync(20000);
+                return;
+            }
+            if(!m_privateEntryPending||!autoSyncAllowed())return;
+        }
         m_privateEntryPending=false;
         beginPrivateScan(true);
         return;
@@ -2895,6 +2960,13 @@ void FieldWalletBackend::syncPrivateBalance()
         return;
 
     invalidateSendPreparation(false);
+    if(!privateZoneVerified()){
+        m_privateEntryPending=true;m_accountDisplayPending=true;
+        m_privateScanUnverified=true;setPrivateSyncState(QStringLiteral("syncing"));
+        maybeStartAccountDisplay();
+        if(m_privateEntryPending)scheduleAutoSync(5000);
+        return;
+    }
     m_privateEntryPending=false;
     setAssetsRefreshInFlight(true);
     ++m_assetRefreshGeneration;
@@ -2928,7 +3000,7 @@ void FieldWalletBackend::continuePrivateScan(quint64 generation, QString account
         [this, generation, account, storage, zone, previous,entry,batches](logos::AsyncResult<QString> outcome) {
             const bool matches = generation == m_autoSyncGeneration &&
                 storagePath() == storage && accountId() == account && zoneBindingJson() == zone &&
-                walletState() == QStringLiteral("open");
+                privateZoneVerified() && walletState() == QStringLiteral("open");
             QJsonObject result;
             const bool parsed = outcome.ok() && parseObject(outcome.value, result);
             const bool ok = parsed && result.value(QStringLiteral("ok")) == QJsonValue(true);
@@ -2980,8 +3052,13 @@ void FieldWalletBackend::continuePrivateScan(quint64 generation, QString account
             const bool verifiedComplete = matches && complete && sameCursor && applyPrivateScanProgress(result, previous) &&
                 sync.value(QStringLiteral("state")) == QJsonValue(QStringLiteral("synced")) &&
                 sync.value(QStringLiteral("lastSyncedMs")).toDouble(0) > 0;
+            const bool retryEntry=entry&&matches&&parsed&&!ok&&
+                result.value("code")==QJsonValue("operation_in_progress");
             if (matches) {
-                if (verifiedComplete) {
+                if (retryEntry) {
+                    m_privateEntryPending=true;m_accountDisplayPending=true;
+                    m_privateScanUnverified=true;setPrivateSyncState(QStringLiteral("syncing"));
+                } else if (verifiedComplete) {
                     resetPrivateCatchup();
                     applyPrivateSync(result.value(QStringLiteral("privateSync")));
                     if(entry){
@@ -3031,7 +3108,7 @@ void FieldWalletBackend::continuePrivateScan(quint64 generation, QString account
             QTimer::singleShot(0, this, [this] { refreshExecutionAvailability(); });
             if (verifiedComplete && !m_autoSyncAwaitingStatus) queuePrivateInboxAfterSync();
             scheduleAutoSync(m_autoSyncAwaitingStatus ? 60000 :
-                (entry && verifiedPartial) ? 5000 : 5 * 60 * 1000);
+                (m_privateEntryPending || (entry && verifiedPartial)) ? 5000 : 5 * 60 * 1000);
         }, Timeout(150 * 1000));
 }
 
@@ -5025,19 +5102,24 @@ std::optional<QJsonArray> verifiedPrivateReceiptActivity(const QJsonValue& value
         const auto status=r.value("status").toString();
         const auto kind=r.value("creditKind").toString("payment");
         if(kind!="payment"&&kind!="fee_refund"&&(kind!="token"||!validReceiptTokenIdentity(r)))return std::nullopt;
+        const bool submitted=status=="submitted";
         bool posOk=false; const auto pos=position.toULongLong(&posOk);
         if(!posOk||QString::number(pos)!=position||positions.contains(position)||hashes.contains(hash)
-           ||!isHex64(hash)||!isHex64(recipient)||!isHex64(payer)||
-           (status!="included"&&status!="reverted")||
+           ||!isHex64(hash)||hash!=hash.toLower()||!isHex64(recipient)||!isHex64(payer)||
+           (!submitted&&status!="included"&&status!="reverted")||
            !decimal(r.value("amountBaseUnits"))||r.value("amountBaseUnits")=="0"||
-           !decimal(r.value("actualFee"))||!decimal(r.value("reportedRefund"))) return std::nullopt;
+           (submitted?(!r.value("actualFee").isString()||!r.value("actualFee").toString().isEmpty()||
+                       !r.value("reportedRefund").isString()||!r.value("reportedRefund").toString().isEmpty()||r.contains("executionReceipt")):
+                      (!decimal(r.value("actualFee"))||!decimal(r.value("reportedRefund"))))) return std::nullopt;
         positions.insert(position); hashes.insert(hash);
         QJsonObject shown{{"requestId","receipt:"+position},{"kind","private_receipt"},
-            {"outcome",status=="included"?"applied":"reverted"},{"accountId",recipient.toLower()},
+            {"outcome",submitted?"submitted":status=="included"?"applied":"reverted"},{"accountId",recipient.toLower()},
             {"destinationAccountId",recipient.toLower()},{"feePayerId",payer.toLower()},
-            {"amountBaseUnits",r.value("amountBaseUnits")},{"txHash",hash.toLower()},{"pollable",false},
-            {"creditKind",kind},
-            {"actualFee",r.value("actualFee")},{"reportedRefund",r.value("reportedRefund")}};
+            {"amountBaseUnits",r.value("amountBaseUnits")},{"txHash",hash},{"pollable",false},
+            {"receiptPollable",submitted},{"receiptPosition",position},{"creditKind",kind}};
+        // Never imply a charged fee or gas for a pending claim. The payer
+        // and recipient views share the one exact position/hash identity.
+        if(!submitted){shown.insert("actualFee",r.value("actualFee"));shown.insert("reportedRefund",r.value("reportedRefund"));}
         if(kind=="token"){
             shown.insert("tokenDefinition",r.value("tokenDefinition"));
             shown.insert("tokenProgram",r.value("tokenProgram"));
@@ -5712,13 +5794,30 @@ void FieldWalletBackend::refreshZoneBinding()
     if (m_autoSyncInFlight || m_autoSyncAwaitingStatus)
         return;
     const quint64 generation = m_dashboardContextGeneration;
+    if(m_zonePreviewInFlight&&m_zonePreviewGeneration==generation)return;
+    m_zonePreviewInFlight=true;m_zonePreviewGeneration=generation;
 
     m_logos
         ->field_wallet
         .wallet_zone_binding_previewAsyncResult(
             [this, generation](logos::AsyncResult<QString> outcome) {
+                if(m_zonePreviewGeneration==generation)m_zonePreviewInFlight=false;
                 if (generation != m_dashboardContextGeneration)
                     return;
+                const auto continueEntry=[this]{
+                    if(!m_privateEntryPending)return;
+                    if(privateZoneVerified()){
+                        QTimer::singleShot(0,this,[this]{maybeStartAccountDisplay();});
+                    }else{
+                        // A missing/unbound zone should not hold the entire
+                        // dashboard hostage. Keep private values unavailable
+                        // and retain the owed entry scan for a later verified preview.
+                        setPrivateSyncState(QStringLiteral("stale"));
+                        setTrackedAssetsLoaded(true);
+                        setWalletError(QStringLiteral("Private sync awaits a verified wallet network."));
+                        scheduleAutoSync(20000);
+                    }
+                };
 
                 QJsonObject result;
                 const auto verified =
@@ -5731,12 +5830,14 @@ void FieldWalletBackend::refreshZoneBinding()
                     setZoneBindingJson(QString());
                     setZoneBindingError(QStringLiteral(
                         "Zone binding status unavailable."));
+                    continueEntry();
                     return;
                 }
 
                 setZoneBindingError(QString());
                 setZoneBindingJson(QString::fromUtf8(
                     QJsonDocument(*verified).toJson(QJsonDocument::Compact)));
+                continueEntry();
             },
             Timeout(30000));
 }
@@ -6984,7 +7085,7 @@ void FieldWalletBackend::invalidatePrivateInboxSyncRefresh()
 void FieldWalletBackend::queuePrivateInboxAfterSync()
 {
     if (walletState() != QStringLiteral("open") || accountKind() != QStringLiteral("private") ||
-        accountId().isEmpty() || storagePath().isEmpty()) return;
+        !privateZoneVerified() || accountId().isEmpty() || storagePath().isEmpty()) return;
     const auto epoch = ++m_privateInboxSyncRefreshEpoch;
     setPrivateInboxRefreshPending(true);
     const auto account = accountId().toLower(), storage = storagePath(), zone = zoneBindingJson();
@@ -7037,7 +7138,7 @@ void FieldWalletBackend::continuePrivateInboxAfterSync(quint64 epoch, QString ac
 void FieldWalletBackend::refreshPrivateInbox(QString account)
 {
     account = account.trimmed().toLower();
-    if (m_privateScanUnverified || !privateInboxContext(account) || privateInboxBusy() || privateReceiptBusy() ||
+    if (!privateZoneVerified() || m_privateScanUnverified || !privateInboxContext(account) || privateInboxBusy() || privateReceiptBusy() ||
         m_privateEntryPending || privateScanInFlight() || sendExecuteBusy() || sendReviewBusy() ||
         approvalBusy() || approvalSubmitting() || approvalStatusUncertain() || m_sendPreparedForContext)
         return;
@@ -7291,7 +7392,7 @@ void FieldWalletBackend::receiptOperation(QString account, QString position, QSt
             const auto reported = raw.value("state").toString();
             if (reported == "indeterminate" || reported == "pending_review_required" || reported == "not_sent")
                 state=reported;
-            else if(reported=="included"||reported=="submitted"||reported=="reverted"){
+            else if(raw.value("ok")==QJsonValue(true)&&(reported=="included"||reported=="submitted"||reported=="reverted")){
                 const auto hash=raw.value("txHash").toString();
                 if(isHex64(hash)&&hash==hash.toLower())state=reported;
             }
@@ -9263,7 +9364,7 @@ void FieldWalletBackend::reviewProgramFeeImpl(QString requestText,int bufferPerc
             setApprovalProgramVerificationJson(QString::fromUtf8(QJsonDocument(shown).toJson(QJsonDocument::Compact)));
         };
     if(privateRoute)
-        m_logos->field_wallet.approval_review_owned_private_token_callAsyncResult(*id,qulonglong(bufferPercent),callback,Timeout(shown.value("tokenRoute")=="public_associated_to_foreign_private_token_v1"?180000:60000));
+        m_logos->field_wallet.approval_review_owned_private_token_callAsyncResult(*id,qulonglong(bufferPercent),callback,Timeout((shown.value("tokenRoute")=="public_associated_to_foreign_private_token_v1"||shown.value("tokenRoute")=="private_token_receive_link_v1"||shown.value("tokenRoute")=="private_to_foreign_private_token_v1")?180000:60000));
     else if(!requestGenericFee(m_logos->field_wallet,*id,qulonglong(bufferPercent),callback)){
         setApprovalProgramVerificationBusy(false);setApprovalError(QStringLiteral("Unsigned fee review unavailable."));
     }
@@ -9297,17 +9398,18 @@ void FieldWalletBackend::executeProgramImpl(QString requestText,QString digest,b
     setApprovalSubmitting(true);forgetApprovalProgramFee();setApprovalBusy(true);setApprovalError(QString());setApprovalResult(QString());
     auto wallet=storagePath();
     const auto requestContext=m_requestContextGeneration;
-    bool associatedForeign=false;
-    if(route=="public_associated_to_foreign_private_token_v1"){
+    bool associatedForeign=false,privateForeign=false;
+    if(route=="public_associated_to_foreign_private_token_v1"||route=="private_to_foreign_private_token_v1"){
         for(const auto& value:QJsonDocument::fromJson(approvalTransactionsJson().toUtf8()).array()){
             const auto row=value.toObject();
             if(row.value("requestId").toString()==requestText&&row.value("tokenRoute").toString()==route&&
                row.value("accountId")==shown.value("accountId")&&row.value("walletToken")==QJsonValue(true)){
-                associatedForeign=true;break;
+                associatedForeign=route=="public_associated_to_foreign_private_token_v1";
+                privateForeign=route=="private_to_foreign_private_token_v1";break;
             }
         }
     }
-    auto callback=[this,wallet,requestText,requestContext,privateRoute,associatedForeign](logos::AsyncResult<QString> outcome){
+    auto callback=[this,wallet,requestText,requestContext,privateRoute,associatedForeign,privateForeign](logos::AsyncResult<QString> outcome){
         if(wallet!=storagePath()||requestContext!=m_requestContextGeneration)return;
         setApprovalSubmitting(false);setApprovalBusy(false);
         QJsonObject r;
@@ -9318,6 +9420,16 @@ void FieldWalletBackend::executeProgramImpl(QString requestText,QString digest,b
             setApprovalResult(outcome.value);
             setApprovalStatusUncertain(true);
             autoPollId=requestText.toULongLong();
+        } else if(privateForeign&&outcome.ok()&&parseObject(outcome.value,r)&&
+           r.value("code")==QJsonValue("private_foreign_token_not_sent")&&r.value("ok")==QJsonValue(false)&&
+           r.value("status")==QJsonValue("not_sent")&&r.value("requestId").toVariant().toString()==requestText){
+            const auto reason=r.value("reason").toString();
+            QString explanation=QStringLiteral("The final checks could not be completed.");
+            if(reason=="ata_private_receiver_unverified")explanation=QStringLiteral("The recipient could not be verified at the current head.");
+            else if(reason=="token_quote_fee_state_unavailable")explanation=QStringLiteral("The current network fee state could not be verified.");
+            else if(reason=="token_deployment_unverified")explanation=QStringLiteral("The token program could not be verified.");
+            else if(reason=="token_quote_balance_unavailable")explanation=QStringLiteral("The native fee balance could not be verified.");
+            setApprovalError(QStringLiteral("Not sent. ")+explanation+QStringLiteral(" Review the fee again."));
         } else if(associatedForeign&&outcome.ok()&&parseObject(outcome.value,r)&&
            r.value("code")==QJsonValue("associated_private_not_sent")&&r.value("ok")==QJsonValue(false)&&
            r.value("status")==QJsonValue("not_sent")&&r.value("requestId").toVariant().toString()==requestText){

@@ -14,8 +14,7 @@ example app that asks Field to review a post.
 
 ## What you need
 
-- **A Mac with Apple silicon.** Earlier packages were built and checked for `darwin-arm64`; final
-  packages are pending. Linux release installation is not validated yet.
+- **Logos Basecamp on Apple silicon macOS or Linux x86_64.** Earlier ordinary macOS packages passed live walkthrough steps; both platform variants and clean catalog installation must be verified before advertising the release. Linux release installation is not yet validated.
 - **Logos Basecamp.**
 - **A new, disposable testnet wallet.** Use only testnet funds.
 
@@ -128,24 +127,24 @@ each private account can permanently initialize one token definition; create a
 separate private account for a different private token. Use **Send** to transfer
 and **Receive** for the actual holding address or private token receive request.
 See [Fungible tokens](TOKENS.md) for fees, verification and receiving restrictions.
-Final proof-enabled token acceptance of the ordinary packages is pending.
+Six of seven transfer journeys passed in ordinary testnet packages, including a public-to-foreign-private transfer and exact Inbox claim. The private-to-foreign-private sender/claim flow remains live pending. See the [acceptance matrix](RELEASE_CAPABILITIES.md#fungible-token-acceptance-official-testnet-ordinary-basecamp). For a foreign private token recipient, use the token-specific Receive request, not only the native payment receive keys. The recipient reviews its exact token Inbox claim separately.
 
 ## Quest 5 · Connect the Testimonial app and publish a post
 
 The Testimonial app (`0.2.0`) targets the Testimonial V2 program, deployed and registered on the
-LEZ testnet (registry entry revision 2). Until the catalog release, install it from files.
+LEZ testnet (registry entry revision 2). After catalog publication, install Testimonial from the same verified Terricola catalog. Local acceptance files are only for the unpublished candidate.
 Publishing does not use the standalone official Core 0.8.1 generic interface, which drops
 actor authorization; Field reviews the exact call and executes it through its adapter over
 the unchanged official LEZ 0.4.1 WalletCore APIs. Live publication has passed in guarded acceptance;
 final manual acceptance of the ordinary user packages is still pending, so treat this quest
 as release-candidate instructions, not a published-release claim.
 
-1. Install it from files, in this order, in the Package Manager:
-   1. `testimonial.lgx`
-   2. `testimonial_ui.lgx`
-
-   The files are `[pending: release download location and SHA256SUMS]`. Check each file against
-   SHA256SUMS before installing.
+1. After the catalog is published and verified, install **Testimonial** through
+   the same Package Manager catalog and verify the Field Wallet Release signer.
+   This loads the `testimonial` Core and `testimonial_ui` view. During
+   pre-release local acceptance only, install the verified ordinary
+   `testimonial.lgx` and then `testimonial_ui.lgx` from the maintainer's
+   exact four-package candidate. Local installation is not catalog publication.
 2. In **Testimonial**, choose **Connect**.
 3. In Field Wallet, open the wallet menu, choose **Connected apps**, then **Review request** for the app, and check
    **Requested permissions**:
@@ -207,7 +206,7 @@ Each of these is closed in Field, which says why. Details:
 | Publishing through the standalone Core 0.8.1 generic interface | Core 0.8.1 drops the signer's authorization on generic public transactions (`c4a403de` not included). Field's reviewed adapter path is used instead; ordinary-package manual acceptance is pending. |
 | Foreign-private fungible token delivery outside the exact canonical testnet program | This scoped candidate requires token-specific receive requests and explicit initialization-link and mutable async risk disclosures. See [Tokens](TOKENS.md). |
 | A first credit to a new external account | The initial-key send (LEZ PR #1199) is not exposed by the Core module. |
-| Network Activity refresh from the zone | Core reads blocks only from a sequencer it started itself. |
+| Full remote account transaction discovery | Field shows its known local requests and verified receipts. A balance can reflect a remote incoming credit without a corresponding locally recorded Activity row. |
 
 ## Builder quest · Make something of your own
 

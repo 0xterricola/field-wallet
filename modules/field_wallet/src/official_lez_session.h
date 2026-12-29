@@ -146,7 +146,7 @@ struct ForeignTokenRequest {
 };
 struct ForeignPrivateQuoteReply {
     TransferReply operation;std::optional<token_review::ForeignPrivateIntent> review;
-    token_review::ForeignPrivateFreshQuote fresh;std::string next_reserve;
+    token_review::ForeignPrivateFreshQuote fresh;std::string next_reserve;std::string refusal;
 };
 struct ForeignPrivateDispatchReply {ForeignPrivateQuoteReply recheck;TransferReply submission;};
 struct ReceiveLinkRequest {

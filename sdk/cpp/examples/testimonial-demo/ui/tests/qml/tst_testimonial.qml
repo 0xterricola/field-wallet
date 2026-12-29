@@ -78,12 +78,41 @@ Item {
             tryVerify(function(){return viewport.interactive})
             fixture.height = 700
             tryVerify(function(){return !viewport.interactive})
-            state("published", {accounts: [a], selectedAccount: a, requestId: "21"})
+            state("published", {accounts: [a], selectedAccount: a, requestId: "21", recordVerified: true,
+                publishedRecord:{text:"Verified text",username:null,recovered:false}})
             verify(!findChild(view, "composeForm").visible)
             verify(findChild(view, "statusAccount").visible)
             verify(visibleAndEnabled("refreshStatusButton"))
-            tryVerify(function(){return card.height < 350})
+            tryVerify(function(){return card.height < 460})
             compare(fakeBackend.calls, [])
+        }
+
+        function test_publicationGuidanceIsOptionalAndResponsive() {
+            state("connected", {accounts: [a], selectedAccount: a})
+            var text = findChild(view, "textInput")
+            var user = findChild(view, "usernameInput")
+            var guide = findChild(view, "publicationGuidance")
+            var button = findChild(view, "proposeButton")
+            var viewport = findChild(view, "testimonialViewport")
+            compare(text.text, "")
+            compare(user.text, "")
+            verify(text.placeholderText.indexOf("What worked? What could improve?") >= 0)
+            verify(text.placeholderText.indexOf("Did you share any feedback?") >= 0)
+            verify(guide.visible && guide.text.indexOf("One public, permanent testimonial per account") === 0)
+            verify(guide.text.indexOf("before publishing") > 0)
+            verify(!button.enabled)
+            verify(fakeBackend.calls.length === 0)
+            fixture.width = 360
+            tryVerify(function(){return guide.width <= 288 && guide.height > 20})
+            text.text = "The transaction review was confusing."
+            verify(button.enabled)
+            compare(user.text, "")
+            verify(fakeBackend.calls.length === 0)
+            fixture.width = 600
+            tryVerify(function(){return !viewport.interactive})
+            state("awaiting_approval", {accounts:[a], selectedAccount:a, requestId:"21"})
+            verify(!guide.visible)
+            verify(!button.visible)
         }
 
         function test_manyAccountsUseBoundedPicker() {
@@ -100,8 +129,48 @@ Item {
             verify(last.background.color !== Qt.color("#ffffff"))
         }
 
+        function test_publishedRecordAndExplicitReconnect() {
+            state("connected", {accounts:[a],selectedAccount:a})
+            findChild(view,"textInput").text="Draft not published"
+            verify(!findChild(view,"publishedRecordCard").visible)
+            state("included",{accounts:[a],selectedAccount:a,requestId:"21"})
+            verify(!findChild(view,"publishedRecordCard").visible)
+            state("published",{accounts:[a],selectedAccount:a,requestId:"21",recordVerified:true,
+                publishedRecord:{text:"<b>Verified text from chain</b>",username:"terricola",recovered:true}})
+            compare(findChild(view,"stageHeading").text,"Thanks for your testimonial!")
+            compare(findChild(view,"stageText").text,"This account already has a verified on-chain testimonial.")
+            verify(findChild(view,"publishedRecordCard").visible)
+            var content=findChild(view,"publishedText")
+            compare(content.text,"<b>Verified text from chain</b>")
+            compare(content.textFormat,Text.PlainText)
+            compare(findChild(view,"publishedUsername").text,"Username · terricola")
+            verify(!findChild(view,"composeForm").visible)
+            verify(visibleAndEnabled("recheckGrantButton"))
+            findChild(view,"recheckGrantButton").clicked()
+            compare(fakeBackend.calls,["load_accounts"])
+            state("published",{accounts:[a],selectedAccount:a,requestId:"21",recordVerified:true,connectionCheckRequired:true,
+                publishedRecord:{text:"Verified text",username:null,recovered:true}})
+            verify(!findChild(view,"publishedUsername").visible)
+            verify(!findChild(view,"connectButton").visible && !findChild(view,"proposeButton").visible)
+            verify(visibleAndEnabled("recheckGrantButton"))
+            state("idle",{accounts:[],connectionCheckRequired:false})
+            verify(!findChild(view,"publishedRecordCard").visible)
+            verify(visibleAndEnabled("connectButton"))
+            compare(fakeBackend.calls,["load_accounts"]) // no automatic connection
+            findChild(view,"connectButton").clicked()
+            compare(fakeBackend.calls,["load_accounts","connect"])
+            // A malformed or unverified record can never appear as publication.
+            state("published",{accounts:[a],selectedAccount:a,requestId:"21",recordVerified:false,
+                publishedRecord:{text:"Fake text",username:null,recovered:true}})
+            verify(!findChild(view,"publishedRecordCard").visible)
+            compare(findChild(view,"stageHeading").text,"Record unavailable")
+            state("rejected",{accounts:[a],selectedAccount:a,requestId:"21",connectionCheckRequired:true})
+            verify(!findChild(view,"composeForm").visible && !findChild(view,"proposeButton").visible)
+            verify(visibleAndEnabled("recheckGrantButton"))
+        }
+
         function test_connectThenWaitForApprovalInField() {
-            compare(findChild(view, "stageText").text, "Connect Field Wallet to choose an account and submit your testimonial for review.")
+            compare(findChild(view, "stageText").text, "Connect Field Wallet to review and publish one public testimonial per account.")
             verify(!findChild(view, "textInput").enabled)
             verify(!findChild(view, "textInput").visible)
             findChild(view, "textInput").text = "Draft before connect"
@@ -204,8 +273,9 @@ Item {
             verify(stage.text.indexOf("not yet included") > 0)
             state("included", {accounts: [a], selectedAccount: a, requestId: "21"})
             compare(stage.text, "Included in a block. The public record has not been verified yet.")
-            state("published", {accounts: [a], selectedAccount: a, requestId: "21", recordVerified: true})
-            compare(stage.text, "Published. Your exact testimonial record was verified on-chain.")
+            state("published", {accounts: [a], selectedAccount: a, requestId: "21", recordVerified: true,
+                publishedRecord:{text:"Verified text",username:null,recovered:false}})
+            compare(stage.text, "Your testimonial was verified on-chain.")
             verify(!findChild(view, "proposeButton").visible)
         }
 
@@ -298,7 +368,8 @@ Item {
             compare(connect.background.color, Qt.color("#172C43"))      // muted, not white
             compare(connect.contentItem.color, Qt.color("#879CB6"))
             fakeBackend.busy = false
-            state("published", {accounts: [a], selectedAccount: a, requestId: "21"})
+            state("published", {accounts: [a], selectedAccount: a, requestId: "21", recordVerified: true,
+                publishedRecord:{text:"Verified text",username:null,recovered:false}})
             compare(findChild(view, "stageText").color, Qt.color("#4FE3C8"))   // mint
             state("connected", {ok: false, error: "permission_denied", accounts: [a], selectedAccount: a})
             compare(findChild(view, "errorText").color, Qt.color("#F281A0"))   // pink error

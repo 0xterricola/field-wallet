@@ -1,15 +1,15 @@
 # Private Receive
 
 Status: live-accepted in ordinary Basecamp packages on the official testnet
-(2026-12-25, both foreign-private routes), subject to the remaining
-receipt-identity constraint at the end of this document. Disposable DEV MODE
+(2026-12-25, both native foreign-private routes, earlier receipt implementation).
+The current exact-message adapter has since passed a live public-to-foreign-private fungible-token claim. Exact-message native retest and private-to-foreign-private fungible-token claim remain pending. Disposable DEV MODE
 evidence below is labelled separately and is not live proof.
 
 Field's ordinary Basecamp release candidate uses the same Field-owned wallet
 session and unchanged official LEZ 0.4.1 dependency (3478211) as its Send
 routes. The standalone LEZ Core wrapper PR #101 and experimental LEZ Code
 format are not prerequisites; the standalone Core 0.8.1 wrapper simply has no
-pending-receive call, so Field uses its adapter over the pinned LEZ FFI.
+pending-receive call, so Field uses its own Rust session over the unchanged pinned LEZ APIs.
 
 ## User flow
 
@@ -33,10 +33,10 @@ pending-receive call, so Field uses its adapter over the pinned LEZ FFI.
 ## Boundaries
 
 - An opened, verified, synchronized wallet and official zone are required.
-- Claims target recognized native credits only, not arbitrary deferred programs.
+- This document's historical live evidence covers native credits. Current Field also implements a narrowly typed exact fungible-token Inbox claim on the canonical testnet token program, not arbitrary deferred programs. Public-to-foreign-private token send and exact claim passed live; private-to-foreign-private token send/claim remains pending; see [Fungible tokens](TOKENS.md).
 - Listing is read-only. Quotes use the pinned unsigned public-funded receipt
   path; only explicit approval permits a submission. The receipt maximum,
-  public payer, exact credit/position, wallet and zone remain bound.
+  public payer, exact credit, publication commitment, position, wallet and zone remain bound.
 - The private payer route is not offered: pinned private-fee execution can
   automatically sweep related credits, which would exceed one-message approval.
 - A durable per-wallet position barrier survives restarts, prevents automatic
@@ -92,15 +92,18 @@ fee inbox system account, not incoming payments. Field identifies that source
 by its pinned PDA identity (never by matching an amount). LEZ may collect
 them on a subsequent private spend; an explicit claim incurs its own fee.
 
-## Remaining receipt identity constraint (upstream)
+## Receipt identity and finality
 
-The pinned wallet FFI accepts a message position, not the expected publication
-commitment. Field re-lists and compares the complete supported native credit
-immediately before calling it, with the reviewed public fee cap enforced. The
-FFI then independently refetches that position. A reorganization between these
-operations can replace an unfinalized publication, so this is not an atomic
-commitment binding. The ordinary testnet candidate discloses the remaining risk;
-do not represent the receipt path as fully hardened. A compatible upstream
-expected-commitment check (or independently verified finalized membership)
-is required before a stronger security claim. No modified upstream dependency
-is used.
+The earlier December 25 live implementation used the pinned wallet FFI's
+position-only interface: it re-listed and compared the credit before dispatch,
+but the FFI independently fetched the position. That test did not establish
+atomic binding to the reviewed publication across a reorganization.
+
+The current Field-owned Rust session instead matches the exact publication
+commitment, authenticated message body and nullifier hash in the same pending
+message, then passes that message to the unchanged pinned WalletCore
+`receive_pending_message_with` API. The reviewed credit, actor, program/image
+where applicable, and public payer/fee remain bound; no arbitrary message
+execution or silent sweep is offered. Exact selection is not proof of finality:
+successful execution receipt and synchronized balance remain required. The public-to-foreign-private token journey passed live with this exact-message path; historical native live acceptance alone does not prove the current native claim path. Private-to-foreign-private token claim and exact-message native retest remain pending. No modified
+upstream dependency is used.

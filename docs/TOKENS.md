@@ -76,7 +76,7 @@ proof operations only the token image can be settlement-bound; the public
 ATA root is not. Foreign-private receipt delivery remains asynchronous and
 may become unclaimable after an upgrade. Explicit review of the relevant risk
 and actual holding, amount and fee is required. No automatic resubmission or
-mainnet mutable exception. Final packaged proof-enabled acceptance is pending.
+mainnet mutable exception. Six of seven user-facing journeys passed in ordinary testnet packages, including public-to-foreign-private and exact Inbox claim; private-to-foreign-private sender/claim and final packaged acceptance remain pending. See the [canonical acceptance matrix](RELEASE_CAPABILITIES.md#fungible-token-acceptance-official-testnet-ordinary-basecamp).
 
 ## Receiving fungible tokens in another private wallet
 
@@ -95,9 +95,7 @@ review names the private holding owner separately from the public fee
 payer (fee only); nothing is approved or submitted by this continuation.
 Initialization writes an empty holding, not a mint.
 After exact successful receipt and synchronized state verification, Field can
-store and share the versioned request through normal Receive. Existing holdings
-without captured initialization evidence need a new eligible private holding
-rather than fabricating metadata from a current balance.
+store and share the versioned request through normal Receive. For an existing holding without captured metadata, Field may recover only exact compatible initialization evidence from verified history. If that evidence cannot be established, a new eligible private holding is required; a current balance alone never substitutes for historical proof.
 
 The request contains public receive keys and historical initialization
 evidence, not secret keys or the current balance. Public-source token transfer
@@ -131,7 +129,7 @@ The exact Rust PendingMessage object and its commitment are bound to the
 proof; mutable or replaced positions cannot silently substitute another
 program or receipt. A second claim is refused; an uncertain status must
 be checked, never resent. Sender receipt success is distinct from a verified
-recipient credit. Final ordinary-package proof-enabled acceptance is pending.
+recipient credit. Public-to-foreign-private delivery and exact recipient claim passed ordinary-package proof-enabled live acceptance; private-to-foreign-private delivery and claim remain pending.
 
 ## Testnet program trust and upgrade risk
 
@@ -173,12 +171,8 @@ successful execution. A verified receipt establishes the execution outcome
 and actual fee/gas where available; read back token balances to verify exact
 debits and credits. Unknown outcomes are never resent automatically.
 
-The four earlier typed paths and both external-private sender/independent
-recipient loops have disposable-chain evidence. DEV MODE skips proofs and is
-not official-testnet release acceptance. The token-specific request and exact
-receipt model have focused adversarial tests. Final
-ordinary-package proof-enabled acceptance for initialization and transfers,
-including exact fees and balances, is still required. The standalone Core
+The typed public/owned-private routes and both external-private sender/independent recipient loops have disposable-chain evidence. DEV MODE skips proofs and is not official-testnet release acceptance. Earlier ordinary testnet packages also passed six of seven transfer journeys, with supporting holding initialization and receive-link preparation evidence. The token-specific request and exact
+receipt model have focused adversarial tests. Final ordinary-package proof-enabled acceptance is still required, including private-to-foreign-private token send and exact claim, with exact fee and balance evidence. The standalone Core
 0.8.1 generic authorization limitation remains upstream; Field's adapter
 does not modify Core or LEZ. See [release capabilities](RELEASE_CAPABILITIES.md).
 

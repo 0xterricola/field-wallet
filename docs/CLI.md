@@ -124,8 +124,8 @@ approve REQUEST_ID --accept-reserve BASE_UNITS      (private sender)
   (`fee_changed_review_again`) and the new terms are recorded for an explicit
   new approval. One dispatch per request: a second `approve` is refused
   (`approval_already_attempted`); an unknown outcome is never resent.
-- A private sender's state is synchronized before preparation, approval and
-  `balance` (which reports `privateStateSynced`).
+- A private sender's state must complete a verified, account- and zone-bound sync before preparation, approval and
+  `balance` (which reports `privateStateSynced`). The CLI waits within its bounded command timeout, including delayed zone verification and partial history catch-up; an incomplete, failed or stale scope does not report fresh balances or proceed to review/approval.
 
 Tokens, program calls and Testimonial are outside this CLI. Focused mock-IPC
 tests cover every route; the real Field-level lifecycle of every route on a

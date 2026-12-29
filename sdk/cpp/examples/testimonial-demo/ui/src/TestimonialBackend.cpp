@@ -15,6 +15,16 @@ QString compact(const QJsonObject& object)
     return QString::fromUtf8(QJsonDocument(object).toJson(QJsonDocument::Compact));
 }
 
+// Module already decoded the exact canonical V2 record. The UI still
+// refuses malformed state and never interprets user text as markup.
+bool validRecordText(const QString& value, qsizetype maximum)
+{
+    if(value.trimmed().isEmpty()||value.toUtf8().size()>maximum)return false;
+    for(auto c:value.toUcs4())
+        if(c<=0x1f||(c>=0x7f&&c<=0x9f)||(c>=0x202a&&c<=0x202e)||(c>=0x2066&&c<=0x2069))return false;
+    return true;
+}
+
 bool canonicalAccount(const QString& id)
 {
     if (id.size() != 64)
@@ -42,6 +52,7 @@ bool isValidTestimonialState(const QString& reply)
         !stages.contains(o.value("stage").toString()) || !o.value("accounts").isArray() ||
         !o.value("selectedAccount").isString() || !o.value("requestId").isString() ||
         (o.contains("proposalBound") && !o.value("proposalBound").isBool()) ||
+        (o.contains("connectionCheckRequired") && !o.value("connectionCheckRequired").isBool()) ||
         (o.contains("error") && !o.value("error").isString()) ||
         (o.contains("idlStatus") && (!o.value("idlStatus").isString() ||
             o.value("idlStatus").toString().size() > 64)))
@@ -56,10 +67,18 @@ bool isValidTestimonialState(const QString& reply)
         const QString request = o.value("requestId").toString();
         bool validRequest = false;
         const auto id = request.toULongLong(&validRequest, 10);
+        const auto record=o.value("publishedRecord").toObject();
+        const auto user=record.value("username");
         if (!validRequest || id == 0 || QString::number(id) != request ||
             selected.isEmpty() || !o.value("accounts").toArray().contains(QJsonValue(selected)) ||
-            !o.value("recordVerified").isBool() || !o.value("recordVerified").toBool())
+            !o.value("recordVerified").isBool() || !o.value("recordVerified").toBool() ||
+            !o.value("publishedRecord").isObject() || record.size()!=3 ||
+            !record.value("text").isString() || !validRecordText(record.value("text").toString(),512) ||
+            !record.value("recovered").isBool() ||
+            (!user.isNull()&&(!user.isString()||!validRecordText(user.toString(),64))))
             return false;
+    } else if(o.contains("publishedRecord")||o.value("recordVerified").toBool()) {
+        return false;
     }
     return true;
 }
@@ -140,6 +159,7 @@ void TestimonialBackend::apply(const char* action, bool transportOk,
 
 void TestimonialBackend::connectApp()
 {
+    if(proposalLocked()||QJsonDocument::fromJson(stateJson().toUtf8()).object().value("connectionCheckRequired").toBool())return;
     run("connect", [this](std::function<void(bool, QString)> done) {
         m_logos->testimonial.connectAsyncResult(
             [done](logos::AsyncResult<QString> r) { done(r.ok(), r.value); }, Timeout(30000));
@@ -156,6 +176,7 @@ void TestimonialBackend::refreshConnection()
 
 void TestimonialBackend::loadAccounts()
 {
+    if(proposalLocked())return;
     run("load_accounts", [this](std::function<void(bool, QString)> done) {
         m_logos->testimonial.load_accountsAsyncResult(
             [done](logos::AsyncResult<QString> r) { done(r.ok(), r.value); }, Timeout(30000));
@@ -164,7 +185,8 @@ void TestimonialBackend::loadAccounts()
 
 void TestimonialBackend::selectAccount(QString accountId)
 {
-    if (!canonicalAccount(accountId))
+    if (!canonicalAccount(accountId)||proposalLocked()||
+        QJsonDocument::fromJson(stateJson().toUtf8()).object().value("connectionCheckRequired").toBool())
         return;
     run("select_account", [this, accountId](std::function<void(bool, QString)> done) {
         m_logos->testimonial.select_accountAsyncResult(accountId,
@@ -174,7 +196,8 @@ void TestimonialBackend::selectAccount(QString accountId)
 
 void TestimonialBackend::propose(QString text, QString username)
 {
-    if (proposalLocked() || text.trimmed().isEmpty() || text.toUtf8().size() > 512 ||
+    if (proposalLocked() || QJsonDocument::fromJson(stateJson().toUtf8()).object().value("connectionCheckRequired").toBool() ||
+        text.trimmed().isEmpty() || text.toUtf8().size() > 512 ||
         username.toUtf8().size() > 64)
         return;
     run("propose", [this, text, username](std::function<void(bool, QString)> done) {

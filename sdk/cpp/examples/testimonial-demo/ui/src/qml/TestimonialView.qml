@@ -83,10 +83,26 @@ Rectangle {
     readonly property bool busy: !!backend && backend.busy
     readonly property bool canChooseAccount: stage === "connected" || stage === "rejected"
     readonly property bool proposalLocked: !!backend && backend.proposalLocked
-    readonly property bool showCompose: canChooseAccount && !proposalLocked
+    readonly property bool connectionCheckRequired: !!appState && appState.connectionCheckRequired === true
+    readonly property var publishedRecord: {
+        try {
+            if(stage !== "published" || !appState || appState.recordVerified !== true)
+                return null
+            var r = appState.publishedRecord
+            if(!r || typeof r.text !== "string" || !r.text.trim().length ||
+                utf8Bytes(r.text)>512 || typeof r.recovered !== "boolean" ||
+                (r.username !== null && (typeof r.username !== "string" ||
+                    !r.username.trim().length || utf8Bytes(r.username)>64)))
+                return null
+            return r
+        } catch(error) { return null }
+    }
+    readonly property bool showCompose: canChooseAccount && !proposalLocked && !connectionCheckRequired
     readonly property string stageHeading: {
         if (proposalLocked && (stage === "idle" || canChooseAccount))
             return "Check proposal status"
+        if (connectionCheckRequired && stage !== "published")
+            return "Check wallet connection"
         switch (stage) {
         case "idle": return "Connect your wallet"
         case "awaiting_connection": return "Connection requested"
@@ -95,7 +111,7 @@ Rectangle {
         case "publishing": return "Publishing"
         case "submitted": return "Submitted"
         case "included": return "Included"
-        case "published": return "Published"
+        case "published": return publishedRecord ? "Thanks for your testimonial!" : "Record unavailable"
         case "rejected": return "Not published"
         case "unknown": return "Outcome unknown"
         default: return "Check status"
@@ -183,7 +199,7 @@ Rectangle {
 
     readonly property string stageText: {
         switch (stage) {
-        case "idle": return "Connect Field Wallet to choose an account and submit your testimonial for review."
+        case "idle": return "Connect Field Wallet to review and publish one public testimonial per account."
         case "awaiting_connection": return "Approve the connection in Field Wallet, then check again."
         case "connected": return "Connected. Choose an account and write your testimonial."
         case "awaiting_approval": return "Proposed (request " + appState.requestId + "). "
@@ -191,7 +207,9 @@ Rectangle {
         case "publishing": return "Field Wallet is sending it."
         case "submitted": return "Submitted by Field Wallet, not yet included."
         case "included": return "Included in a block. The public record has not been verified yet."
-        case "published": return "Published. Your exact testimonial record was verified on-chain."
+        case "published": return !publishedRecord ? "Publication record could not be verified."
+            : publishedRecord.recovered ? "This account already has a verified on-chain testimonial."
+            : "Your testimonial was verified on-chain."
         case "rejected": return "Rejected in Field Wallet. Nothing was published. You can propose again."
         case "unknown": return "Outcome unknown. This app will not propose it again; check Field Wallet."
         }
@@ -232,6 +250,8 @@ Rectangle {
         case "testimonial_username_too_long": return "The username is longer than 64 bytes."
         case "testimonial_username_invalid": return "The username has characters the program refuses."
         case "connection_not_approved": return "The connection was not approved."
+        case "connection_request_unresolved": return "A request may still be held by Field Wallet. Resolve it there before reconnecting."
+        case "connection_check_required": return "Check the wallet connection before continuing."
         case "provider_not_ready":
         case "wallet_not_open": return "Open and unlock Field Wallet to continue. Your draft stays here while you switch apps."
         case "operation_in_progress": return "Field Wallet is finishing an operation. This request is still held; refresh its status without proposing again."
@@ -311,21 +331,23 @@ Rectangle {
                         wrapMode: Text.Wrap
                         font.pixelSize: 16
                         font.weight: Font.DemiBold
-                        color: root.stage === "published" ? fieldTheme.success
+                        color: root.stage === "published" && root.publishedRecord ? fieldTheme.success
                             : root.stage === "unknown" || root.proposalLocked ? fieldTheme.warning : root.primary
                     }
                     Text {
                         objectName: "stageText"
                         Layout.fillWidth: true
-                        visible: root.stage !== "connected" || root.proposalLocked
+                        visible: root.stage !== "connected" || root.proposalLocked || root.connectionCheckRequired
                         wrapMode: Text.Wrap
                         textFormat: Text.PlainText
-                        color: root.stage === "published" ? fieldTheme.success
+                        color: root.stage === "published" && root.publishedRecord ? fieldTheme.success
                             : root.stage === "unknown" || root.proposalLocked ? fieldTheme.warning : root.secondary
                         font.pixelSize: 13
                         text: root.proposalLocked && (root.stage === "idle" || root.canChooseAccount)
                             ? "The prior proposal is not confirmed. Refresh its status before continuing."
-                            : root.stageText
+                            : root.connectionCheckRequired && root.stage !== "published"
+                                ? "Field Wallet has not confirmed a safe connection change. Check the connection again."
+                                : root.stageText
                     }
                     Text {
                         objectName: "idlStatusText"
@@ -380,7 +402,7 @@ Rectangle {
                     RowLayout {
                         Layout.fillWidth: true
                         Text {
-                            text: "Account"
+                            text: "Account you used"
                             color: root.secondary
                             font.pixelSize: 12
                             font.weight: Font.DemiBold
@@ -500,7 +522,7 @@ Rectangle {
                         Layout.preferredHeight: 112
                         wrapMode: TextEdit.Wrap
                         textFormat: TextEdit.PlainText
-                        placeholderText: "What did you build or try?"
+                        placeholderText: "I used Field Wallet to…\nWhat worked? What could improve?\nDid you share any feedback?"
                         enabled: root.showCompose && !root.busy
                         color: root.primary
                         placeholderTextColor: root.secondary
@@ -515,13 +537,13 @@ Rectangle {
                                 : parent.hovered && parent.enabled ? fieldTheme.borderInteractive : root.line
                         }
                     }
-                    Text { text: "Username (optional)"; color: root.secondary; font.pixelSize: 12; font.weight: Font.DemiBold }
+                    Text { text: "Username (optional, public)"; color: root.secondary; font.pixelSize: 12; font.weight: Font.DemiBold }
                     TextField {
                         id: usernameInput
                         objectName: "usernameInput"
                         hoverEnabled: true
                         Layout.fillWidth: true
-                        placeholderText: "Publish without a username if left blank"
+                        placeholderText: "Leave blank to omit your username"
                         enabled: root.showCompose && !root.busy
                         color: root.primary
                         placeholderTextColor: root.secondary
@@ -550,7 +572,8 @@ Rectangle {
                         wrapMode: Text.Wrap
                         color: root.secondary
                         font.pixelSize: 11
-                        text: "Review the instruction and network fee in Field Wallet before publishing."
+                        objectName: "publicationGuidance"
+                        text: "One public, permanent testimonial per account. Review it and the network fee in Field Wallet before publishing."
                     }
                     ActionButton {
                         primaryAction: true
@@ -560,6 +583,43 @@ Rectangle {
                         enabled: !!root.backend && root.showCompose && !root.busy && !root.proposalLocked &&
                             root.proposeBlocker === ""
                         onClicked: root.backend.propose(textInput.text, usernameInput.text)
+                    }
+                }
+
+                Rectangle {
+                    objectName: "publishedRecordCard"
+                    Layout.fillWidth: true
+                    visible: !!root.publishedRecord
+                    implicitHeight: verifiedContent.implicitHeight + 24
+                    radius: 9
+                    color: fieldTheme.inset
+                    border.color: fieldTheme.accentBorder
+                    ColumnLayout {
+                        id: verifiedContent
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.top: parent.top
+                        anchors.margins: 12
+                        spacing: 7
+                        Text {
+                            objectName: "publishedText"
+                            Layout.fillWidth: true
+                            text: root.publishedRecord ? root.publishedRecord.text : ""
+                            textFormat: Text.PlainText
+                            wrapMode: Text.Wrap
+                            font.pixelSize: 14
+                            color: root.primary
+                        }
+                        Text {
+                            objectName: "publishedUsername"
+                            Layout.fillWidth: true
+                            visible: !!root.publishedRecord && root.publishedRecord.username !== null
+                            text: visible ? "Username · " + root.publishedRecord.username : ""
+                            textFormat: Text.PlainText
+                            wrapMode: Text.Wrap
+                            font.pixelSize: 12
+                            color: root.secondary
+                        }
                     }
                 }
 
@@ -592,9 +652,29 @@ Rectangle {
                         ? "Check original proposal" : root.stage === "awaiting_approval" && root.appState && typeof root.appState.idlStatus === "string" && root.appState.idlStatus !== "attached" && root.appState.idlStatus !== "none"
                         ? "Retry IDL check" : "Refresh status"
                     visible: root.appState && (root.stage === "unknown" || root.appState.requestId !== "") &&
-                        root.stage !== "idle" && root.stage !== "awaiting_connection" && !root.showCompose
+                        root.stage !== "idle" && root.stage !== "awaiting_connection" && !root.showCompose && !root.connectionCheckRequired
                     enabled: !!root.backend && !root.busy
                     onClicked: root.backend.refreshStatus()
+                }
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    visible: !root.proposalLocked && (root.stage === "published" || root.connectionCheckRequired)
+                    spacing: 6
+                    Text {
+                        Layout.fillWidth: true
+                        visible: root.stage === "published"
+                        text: "To change accounts, revoke access in Field Wallet, then check the connection."
+                        font.pixelSize: 11
+                        color: root.secondary
+                        wrapMode: Text.Wrap
+                    }
+                    ActionButton {
+                        objectName: "recheckGrantButton"
+                        Layout.fillWidth: true
+                        text: "Check connection"
+                        enabled: !!root.backend && !root.busy && !root.proposalLocked
+                        onClicked: root.backend.loadAccounts()
+                    }
                 }
                 ActionButton {
                     objectName: "refreshStateButton"

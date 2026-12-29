@@ -874,6 +874,39 @@ private slots:
         QVERIFY(!backend.walletPollBusy());
         backend.executeOwnedPrivateToken("9",QString(64,'d'));
         QCOMPARE(st.privateTokenExecutes,1);
+        // A private-source foreign send must preserve sealed delivery, exact
+        // reserve/claim terms and its longer preflight transport budget.
+        auto sf=privateSource;
+        sf.insert("tokenRoute","private_to_foreign_private_token_v1");
+        sf.insert("accountId",privateId);sf.insert("tokenPrivateRecipient",foreignId);
+        sf.insert("asyncDeliveryRisk",true);sf.insert("deliveryMode","sealed");
+        sf.insert("tokenReceiveRequestSha256",QString(64,'a'));
+        sf.insert("recipientInitializationTx",QString(64,'b'));
+        sf.insert("recipientInitializationPayer",QString(64,'c'));
+        sf.insert("walletToken",true);
+        auto sfPreview=privatePreview;sfPreview.insert("instructionHex","02"+foreignId+privateUnits);
+        sf.insert("effectPreview",sfPreview);
+        auto fq=privateQuote;
+        fq.insert("effectScope","private_to_foreign_private_token_v1");
+        fq.insert("signer",privateId);fq.insert("payer",privateId);fq.insert("payerKind","private");
+        fq.insert("publicFeePayerVisible",false);fq.insert("recipient",foreignId);fq.insert("recipientKind","foreign_private");
+        for(auto k:{"asyncDeliveryRisk","deliveryMode","tokenReceiveRequestSha256","recipientInitializationTx","recipientInitializationPayer"})
+            fq.insert(k,sf.value(k));
+        fq.remove("maxCharge");fq.remove("gasLimit");fq.remove("nextReserve");
+        fq.insert("feeReserve",fq.value("minimumReserve"));fq.insert("reserveIsMaximum",false);
+        fq.insert("nativeClaimCount",1);fq.insert("nativeClaimAmount","5");fq.insert("nativeClaimLimit",4);
+        fq.insert("nativeClaimsMayChange",true);
+        st.approvalListReply=account_test::encode({{"ok",true},{"requests",QJsonArray{sf}}});
+        backend.refreshApprovals();st.programSourceReply=account_test::encode(sf);
+        backend.verifyApprovalProgramSource("9",tokenProgram,tokenZone);
+        st.programQuoteReply=account_test::encode(fq);backend.reviewOwnedPrivateTokenFee("9",10);
+        QCOMPARE(st.privateTokenReviewTimeout,180000);
+        QVERIFY(QJsonDocument::fromJson(backend.approvalProgramVerificationJson().toUtf8()).object().contains("feeReview"));
+        st.privateTokenExecuteReply=account_test::encode({{"ok",false},{"requestId",9},{"status","not_sent"},
+            {"code","private_foreign_token_not_sent"},{"reason","ata_private_receiver_unverified"}});
+        backend.executeOwnedPrivateToken("9","async-token-v1/"+QString(64,'d'));
+        QVERIFY(!backend.approvalStatusUncertain());QVERIFY(backend.approvalError().contains("recipient could not be verified"));
+        st.approvalListReply.clear();st.privateTokenExecuteReply.clear();
         for(const auto key:{"zone","program","image","elfSha256","idlSha256","registrySnapshotSha256","category"}){
             auto bad=trust;bad.insert(key,"wrong");
             QVERIFY(!acceptsToken(tokenQuote,bad));
@@ -3036,6 +3069,65 @@ private slots:
         st.autoSyncReply.clear(); backend.selectAccount(privateId);
         QCOMPARE(backend.privateSyncState(),QString("synced"));
         QCOMPARE(st.autoSyncs,syncs+1);
+    }
+
+    void privateEntryWaitsForDelayedVerifiedZoneAndRescanOnLateScopeChange() {
+        auto& st=account_test::state;
+        st.inventories[st.storage].prepend(account_test::account(privateId,"private"));
+        st.privateInboxStatus={{"available",true},{"receiveKeysExport",true}};
+        st.deferZonePreview=true;st.deferAutoSync=true;
+        st.inboxReply=account_test::encode({{"ok",true},{"accountId",privateId},{"listingAvailable",true},
+            {"messages",QJsonArray{QJsonObject{{"receivingAccount",privateId},{"position","10"},
+                {"status","pending"},{"amountBaseUnits","1000"}}}}});
+        struct ZoneTestBackend:FieldWalletBackend {using FieldWalletBackend::setZoneBindingJson;};
+        ZoneTestBackend backend;backend.refreshWallet();
+        QCOMPARE(backend.accountId(),privateId);QCOMPARE(st.autoSyncs,0);
+        QCOMPARE(st.zonePreviewCalls,1);QVERIFY(backend.balanceRaw().isEmpty());
+        backend.refreshZoneBinding();QCOMPARE(st.zonePreviewCalls,1); // no duplicate outstanding preview
+        backend.refreshPrivateInbox(privateId);QCOMPARE(st.inboxReads,0);
+        auto deliverZone=[&](){QVERIFY(!st.pendingZonePreviews.empty());auto cb=std::move(st.pendingZonePreviews.front());
+            st.pendingZonePreviews.erase(st.pendingZonePreviews.begin());cb();};
+        deliverZone();QTRY_COMPARE(st.autoSyncs,1);QVERIFY(backend.privateScanInFlight());
+        backend.refreshZoneBinding();QCOMPARE(st.zonePreviewCalls,1);
+        // A scope invalidation during the already-issued callback is never
+        // accepted into the new view. Simulate the backend's verified property
+        // change directly, without another concurrent preview RPC.
+        auto duringZone=zonePreview("zone_already_bound");duringZone.remove("ok");
+        duringZone["zoneId"]=QString(64,'b');backend.setZoneBindingJson(account_test::encode(duringZone));
+        st.pendingAutoSync();QVERIFY(!backend.privateScanInFlight());
+        QVERIFY(backend.balanceRaw().isEmpty());QCOMPARE(st.inboxReads,0);
+        QTRY_COMPARE_WITH_TIMEOUT(st.autoSyncs,2,8000);st.pendingAutoSync();
+        // A verified late preview change before the queued Inbox read must
+        // invalidate that old read and require a new exact bounded check.
+        auto nextZone=zonePreview("zone_already_bound");nextZone["zoneId"]=QString(64,'c');
+        st.zonePreviewReply=account_test::encode(nextZone);
+        backend.refreshZoneBinding();QCOMPARE(st.zonePreviewCalls,2);deliverZone();
+        QVERIFY(backend.balanceRaw().isEmpty());QCOMPARE(st.inboxReads,0);
+        QTRY_COMPARE(st.autoSyncs,3);st.pendingAutoSync();
+        QTRY_COMPARE(st.inboxReads,1);QVERIFY(!backend.balanceRaw().isEmpty());
+        auto inbox=std::move(st.deferredInbox);st.deferredInbox={};inbox();
+        QVERIFY(backend.privateInboxJson().contains("1000"));
+        QCOMPARE(st.receiptClaims,0);
+        backend.refreshZoneBinding();QCOMPARE(st.zonePreviewCalls,3);deliverZone(); // unchanged scope
+        QTest::qWait(50);QCOMPARE(st.autoSyncs,3);QCOMPARE(st.inboxReads,1);
+    }
+
+    void privateEntryBusyRefusalRetriesOnlyAfterIdleWithoutManualSync() {
+        auto& st=account_test::state;
+        st.inventories[st.storage].append(account_test::account(privateId,"private"));
+        st.privateInboxStatus={{"available",true},{"receiveKeysExport",true}};
+        st.deferAutoSync=true;
+        FieldWalletBackend backend;backend.refreshWallet();
+        st.autoSyncReply=account_test::encode({{"ok",false},{"code","operation_in_progress"}});
+        backend.selectAccount(privateId);QCOMPARE(st.autoSyncs,1);
+        st.pendingAutoSync();QVERIFY(!backend.privateScanInFlight());
+        QCOMPARE(backend.privateSyncState(),QString("syncing"));
+        QVERIFY(backend.balanceRaw().isEmpty());QCOMPARE(st.inboxReads,0);
+        // The typed busy refusal is known to have acquired no sync lease.
+        st.autoSyncReply.clear();QTRY_COMPARE_WITH_TIMEOUT(st.autoSyncs,2,8000);
+        st.pendingAutoSync();QTRY_COMPARE(st.inboxReads,1);
+        QCOMPARE(backend.privateSyncState(),QString("synced"));
+        QVERIFY(!backend.balanceRaw().isEmpty());QCOMPARE(st.receiptClaims,0);
     }
 
     void privateEntryOnRememberedWalletOpenAndFailureDoesNotPublishStaleBalance() {
@@ -5436,7 +5528,7 @@ private slots:
         }
     }
 
-    void walletHistoryDisplaysOnlyValidatedCompletedPrivateReceipts() {
+    void walletHistoryDisplaysOnlyValidatedPrivateReceipts() {
         auto& st=account_test::state;
         const QJsonObject receipt{{"position","9007199254740993"},{"receivingAccount",privateId},
             {"payerId",publicId},{"amountBaseUnits","1000000"},{"status","included"},
@@ -5452,13 +5544,36 @@ private slots:
         QCOMPARE(shown[0].toObject().value("feePayerId").toString(),publicId);
         QCOMPARE(shown[0].toObject().value("creditKind").toString(),QString("fee_refund"));
         QVERIFY(!shown[0].toObject().value("pollable").toBool());
-        auto invalid=receipt;
-        invalid["status"]="submitted";
-        st.transactionsReply=account_test::encode({{"ok",true},{"requests",QJsonArray{}},
-            {"privateReceiptActivity",QJsonArray{invalid}}});
-        backend.refreshWalletTransactions();
-        QVERIFY(backend.walletTransactionsError().contains("Private receipt"));
-        QCOMPARE(backend.walletTransactionsJson(),QString("[]"));
+        auto load=[&](const QJsonObject& row){
+            st.transactionsReply=account_test::encode({{"ok",true},{"requests",QJsonArray{}},
+                {"privateReceiptActivity",QJsonArray{row}}});
+            backend.refreshWalletTransactions();
+            return QJsonDocument::fromJson(backend.walletTransactionsJson().toUtf8()).array();
+        };
+        auto pending=receipt;
+        pending["status"]="submitted";
+        pending["actualFee"]="";pending["reportedRefund"]="";
+        const auto submitted=load(pending);
+        QCOMPARE(submitted.size(),1);
+        const auto row=submitted.first().toObject();
+        QCOMPARE(row.value("outcome").toString(),QString("submitted"));
+        QCOMPARE(row.value("requestId").toString(),QString("receipt:9007199254740993"));
+        QCOMPARE(row.value("receiptPosition").toString(),QString("9007199254740993"));
+        QCOMPARE(row.value("txHash"),pending.value("txHash"));
+        QVERIFY(row.value("receiptPollable").toBool());
+        QVERIFY(!row.value("pollable").toBool());
+        QVERIFY(!row.contains("actualFee")&&!row.contains("reportedRefund")&&!row.contains("gasUsed"));
+        for(const auto& replacement:QList<QPair<QString,QJsonValue>>{
+            {"actualFee","0"},{"reportedRefund","0"},{"txHash",""},{"txHash",QString(64,'B')},
+            {"status","indeterminate"},{"executionReceipt",QJsonObject{}}}){
+            auto invalid=pending;invalid[replacement.first]=replacement.second;
+            QVERIFY(load(invalid).isEmpty());
+            QVERIFY(backend.walletTransactionsError().contains("Private receipt"));
+        }
+        const auto terminal=load(receipt);QCOMPARE(terminal.size(),1);
+        QCOMPARE(terminal.first().toObject().value("requestId"),row.value("requestId"));
+        QCOMPARE(terminal.first().toObject().value("outcome").toString(),QString("applied"));
+        QVERIFY(!terminal.first().toObject().value("receiptPollable").toBool());
     }
 
     void walletHistoryValidatesFeeCheckPhaseAndPayer() {

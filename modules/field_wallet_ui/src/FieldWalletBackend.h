@@ -214,6 +214,10 @@ private:
     qint64 m_privateCatchupCursor = -1;
     bool m_privateScanUnverified = false;
     void resetPrivateCatchup();
+    bool privateZoneVerified() const;
+    void privateZoneChanged();
+    bool m_zonePreviewInFlight = false;
+    quint64 m_zonePreviewGeneration = 0;
     bool m_autoSyncInFlight = false;
     bool m_autoSyncAwaitingStatus = false;
     bool m_foregroundActive = false;

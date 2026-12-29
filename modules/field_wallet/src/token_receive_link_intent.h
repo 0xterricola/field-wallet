@@ -4,6 +4,11 @@
 namespace field::token_review {
 inline constexpr auto kReceiveLinkRoute="private_token_receive_link_v1";
 inline constexpr auto kTokenLinkPrefix="token-link-v1/";
+inline bool retryReceiveLinkPreflight(bool attempted,bool certified,std::string_view reason,
+    unsigned attempt,bool withinDeadline){
+    return !attempted&&certified&&attempt<2&&withinDeadline&&
+        (reason=="token_quote_head_changed"||reason=="token_quote_private_sync_needed");
+}
 inline std::optional<std::string> receiveLinkExecutionDigest(std::string_view command) {
     if(!command.starts_with(kTokenLinkPrefix))return std::nullopt;
     const std::string raw(command.substr(std::char_traits<char>::length(kTokenLinkPrefix)));

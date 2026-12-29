@@ -50,8 +50,8 @@ user workflow and must not be presented as required activation: ordinary
 packages install and run in stock Basecamp with no activation monitor,
 operator service, environment opt-in or special launch flag (see
 [USER_RELEASE_CONTRACT.md](USER_RELEASE_CONTRACT.md)). Final manual acceptance
-of the ordinary user packages, including the signed compact review UI
-(`f121fa8`), is pending. Disposable DEV MODE evidence is labelled as such
+of the full ordinary-package publication flow, including the compact review UI,
+is pending. Ordinary scoped public connection approval has been observed. Disposable DEV MODE evidence is labelled as such
 and is not live proof.
 
 - All seven native routes pass full Field CLI lifecycle on a fresh disposable sequencer in DEV MODE (proof skipped); exact recipients and duplicate approvals tested, foreign-private receipts independently received. Not public-testnet proof.

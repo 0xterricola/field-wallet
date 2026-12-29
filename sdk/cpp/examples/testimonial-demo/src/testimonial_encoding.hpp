@@ -142,14 +142,19 @@ inline std::optional<std::string> encodeInstruction(const std::string& text,
 
 // Validate a public readback independently of the UI. It must round-trip
 // exactly through the V2 encoder, including the prize ID and optional field.
-inline bool canonicalRecordHex(const std::string& hex)
+struct PublishedRecord {
+    std::string text;
+    std::optional<std::string> username;
+    std::uint64_t timestamp_ms;
+};
+inline std::optional<PublishedRecord> decodeRecordHex(const std::string& hex)
 {
-    if(hex.size()%2||hex.size()>2*(1+32+8+4+kTextMaxBytes+1+4+kUsernameMaxBytes))return false;
+    if(hex.size()%2||hex.size()>2*(1+32+8+4+kTextMaxBytes+1+4+kUsernameMaxBytes))return std::nullopt;
     std::vector<std::uint8_t> bytes;bytes.reserve(hex.size()/2);
     auto nibble=[](char c)->int{return c>='0'&&c<='9'?c-'0':c>='a'&&c<='f'?c-'a'+10:-1;};
-    for(std::size_t i=0;i<hex.size();i+=2){auto a=nibble(hex[i]),b=nibble(hex[i+1]);if(a<0||b<0)return false;bytes.push_back(a*16+b);}
-    if(bytes.size()<46||bytes[0]!=2)return false;
-    for(std::size_t i=0;i<kSubmissionId.size();++i)if(bytes[i+1]!=kSubmissionId[i])return false;
+    for(std::size_t i=0;i<hex.size();i+=2){auto a=nibble(hex[i]),b=nibble(hex[i+1]);if(a<0||b<0)return std::nullopt;bytes.push_back(a*16+b);}
+    if(bytes.size()<46||bytes[0]!=2)return std::nullopt;
+    for(std::size_t i=0;i<kSubmissionId.size();++i)if(bytes[i+1]!=kSubmissionId[i])return std::nullopt;
     std::uint64_t timestamp=0;for(unsigned i=0;i<8;++i)timestamp|=std::uint64_t(bytes[33+i])<<(8*i);
     std::size_t pos=41;
     auto read=[&](std::string& out,std::size_t max){
@@ -158,10 +163,16 @@ inline bool canonicalRecordHex(const std::string& hex)
         if(!n||n>max||n>bytes.size()-pos)return false;
         out.assign(reinterpret_cast<const char*>(bytes.data()+pos),n);pos+=n;return true;
     };
-    std::string text,name;if(!read(text,kTextMaxBytes)||pos>=bytes.size())return false;
-    auto option=bytes[pos++];if(option==1){if(!read(name,kUsernameMaxBytes))return false;}else if(option!=0)return false;
-    if(pos!=bytes.size())return false;
-    auto encoded=encodeInstruction(text,name,timestamp);return encoded&&*encoded==hex;
+    std::string text,name;if(!read(text,kTextMaxBytes)||pos>=bytes.size())return std::nullopt;
+    auto option=bytes[pos++];if(option==1){if(!read(name,kUsernameMaxBytes))return std::nullopt;}else if(option!=0)return std::nullopt;
+    if(pos!=bytes.size())return std::nullopt;
+    const auto encoded=encodeInstruction(text,name,timestamp);
+    if(!encoded||*encoded!=hex)return std::nullopt;
+    return PublishedRecord{std::move(text),option==1?std::optional(std::move(name)):std::nullopt,timestamp};
 }
+
+
+inline bool canonicalRecordHex(const std::string& hex)
+{ return decodeRecordHex(hex).has_value(); }
 
 } // namespace field::testimonial
