@@ -61,3 +61,86 @@ workflows:
           done
           test -z "$(git status --porcelain)"
           echo "PASS: ARM64 Nix preflight and derivation evaluation only; no build or release acceptance."
+
+  field-macos-packages:
+    name: Field Core and UI package qualification (darwin-arm64)
+    instance_type: mac_mini_m2
+    max_build_duration: 120
+    environment:
+      xcode: "16.4"
+    scripts:
+      - name: Build and verify the exact Field package candidates
+        script: |
+          #!/bin/bash
+          set -euo pipefail
+          umask 077
+          test "$(uname -m)" = arm64
+          sw_vers
+          df -h "$HOME"
+          sudo -n true
+          command -v jq
+          command -v python3
+          workspace="$(mktemp -d /tmp/field-packages.XXXXXX)"
+          workspace="$(cd -P "$workspace" && pwd -P)"
+          trap 'rm -rf -- "$workspace"' EXIT
+          installer="$workspace/install-nix.sh"
+          curl -fsSL --retry 3 --max-time 60 \
+            https://raw.githubusercontent.com/cachix/install-nix-action/0b0e072294b088b73964f1d72dfdac0951439dbd/install-nix.sh \
+            -o "$installer"
+          printf '%s  %s\n' \
+            1ea8866baf0eef68f981d7cce17f2c7a6e84600ead06b8d3394c6b66b8824d5c "$installer" | shasum -a 256 -c -
+          if ! command -v nix >/dev/null; then
+            # Use the project's already-pinned installer with no GitHub token.
+            touch "$workspace/github-env" "$workspace/github-path"
+            env -u GITHUB_TOKEN -u INPUT_GITHUB_ACCESS_TOKEN \
+              GITHUB_ENV="$workspace/github-env" GITHUB_PATH="$workspace/github-path" \
+              RUNNER_TEMP="$workspace" INPUT_ENABLE_KVM=false INPUT_INSTALL_OPTIONS="" \
+              INPUT_EXTRA_NIX_CONFIG="" INPUT_SET_AS_TRUSTED_USER=true \
+              bash "$installer"
+          fi
+          export PATH="/nix/var/nix/profiles/default/bin:$HOME/.nix-profile/bin:$PATH"
+          nix --version
+          nix --extra-experimental-features 'nix-command flakes' store ping
+          # Build the reviewed PR source, not this configuration branch.
+          pin=8ee67e6560daf6be7681198ee463b8d09c1570c8
+          git -c credential.helper= clone --quiet --no-checkout \
+            https://github.com/0xterricola/field-wallet.git "$workspace/source"
+          cd -P "$workspace/source"
+          source_path="$(pwd -P)"
+          git checkout --quiet --detach "$pin"
+          test "$(git rev-parse HEAD)" = "$pin"
+          test -z "$(git status --porcelain)"
+          printf 'Reviewed source %s\n' "$pin"
+          set -euo pipefail
+          export LGX_REF=github:logos-co/logos-package/4bdd9041ebfbd06c2b22134afdcd27fce8a43f3c
+          export NIX_CONFIG=$'experimental-features = nix-command flakes\nmax-jobs = 1\ncores = 4'
+          OUT="$(cd -P "$CM_BUILD_DIR" && pwd -P)/field-candidates"
+          mkdir -p "$OUT"
+          bash scripts/basecamp/package.sh "$OUT"
+          LGX="$(nix build --no-link --print-out-paths "$LGX_REF#lgx")/bin/lgx"
+          for module in field_wallet field_wallet_ui; do
+            PKG="$OUT/$module.lgx"
+            META="modules/$module/metadata.json"
+            NAME="$(jq -er .name "$META")"
+            VERSION="$(jq -er .version "$META")"
+            MANIFEST="$("$LGX" manifest "$PKG" --json)"
+            jq -e --arg n "$NAME" --arg v "$VERSION" \
+              '.name == $n and .version == $v and (.main | has("darwin-arm64"))' <<< "$MANIFEST" >/dev/null
+            # The pinned lgx prints nothing and exits 0 for an unsigned package,
+            # and exits 1 for an unreadable one. Assigning first lets set -e
+            # stop on a failure instead of reading it as "unsigned".
+            SIGNATURE="$("$LGX" signature "$PKG")"
+            test -z "$SIGNATURE"
+            echo "PASS: $module is a complete, unsigned darwin-arm64 candidate"
+          done
+          test -z "$(git status --porcelain)"
+          (cd "$OUT" && shasum -a 256 field_wallet.lgx field_wallet_ui.lgx > SHA256SUMS)
+          printf "%s\n" "$pin" > "$OUT/SOURCE_REVISION"
+          echo "PASS: exact PR Field package build and validation; no signing or publishing."
+
+    artifacts:
+      - field-candidates/*.lgx
+      - field-candidates/*.txt
+      - field-candidates/*.log
+      - field-candidates/SHA256SUMS
+      - field-candidates/SOURCE_REVISION
