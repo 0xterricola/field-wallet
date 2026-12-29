@@ -41,6 +41,7 @@ bool isValidTestimonialState(const QString& reply)
     if (!o.value("ok").isBool() || !o.value("stage").isString() ||
         !stages.contains(o.value("stage").toString()) || !o.value("accounts").isArray() ||
         !o.value("selectedAccount").isString() || !o.value("requestId").isString() ||
+        (o.contains("proposalBound") && !o.value("proposalBound").isBool()) ||
         (o.contains("error") && !o.value("error").isString()) ||
         (o.contains("idlStatus") && (!o.value("idlStatus").isString() ||
             o.value("idlStatus").toString().size() > 64)))
@@ -95,8 +96,29 @@ void TestimonialBackend::apply(const char* action, bool transportOk,
 {
     setBusy(false);
     if (transportOk && isValidTestimonialState(reply)) {
+        // A lost UI-level proposal reply is not resolved by a valid
+        // Connected/no-request response or by the previous rejected ID.
+        // The app module must attest a known ACK or exact included readback.
+        if (proposalLocked()) {
+            const auto current=QJsonDocument::fromJson(reply.toUtf8()).object();
+            const auto id=current.value("requestId").toString();
+            bool canonicalId=false;
+            const auto numericId=id.toULongLong(&canonicalId,10);
+            const auto stage=current.value("stage").toString();
+            if (!canonicalId || numericId==0 || QString::number(numericId)!=id || id==m_previousRequest ||
+                m_previousAccount.isEmpty() || current.value("selectedAccount").toString()!=m_previousAccount ||
+                !current.value("accounts").toArray().contains(QJsonValue(m_previousAccount)) ||
+                stage=="idle" || stage=="connected" || stage=="awaiting_connection" ||
+                !current.value("proposalBound").toBool()) {
+                auto retained=QJsonDocument::fromJson(stateJson().toUtf8()).object();
+                retained.insert("ok",false);
+                retained.insert("error","proposal_recovery_unverified");
+                retained.insert("stage","unknown");
+                setStateJson(compact(retained));
+                return;
+            }
+        }
         setStateJson(reply);
-        // Only the module's own answer releases a lost-proposal lock.
         setProposalLocked(false);
         return;
     }
@@ -107,6 +129,9 @@ void TestimonialBackend::apply(const char* action, bool transportOk,
     previous.insert("error", proposal ? QStringLiteral("proposal_outcome_unknown")
                                       : QString::fromLatin1(action) + "_unavailable");
     if (proposal) {
+        m_previousRequest=previous.value("requestId").toString();
+        m_previousAccount=previous.value("selectedAccount").toString();
+        previous.insert("requestId", "");
         previous.insert("stage", "unknown");
         setProposalLocked(true);
     }

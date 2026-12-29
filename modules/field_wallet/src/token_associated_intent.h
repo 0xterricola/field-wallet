@@ -97,7 +97,7 @@ inline bool validAtaTrust(const AtaTrust& t){
     return header&&t.header_sha256==programArtifactSha256(*header)&&t.elf_sha256==kAtaDeployment.user_elf_sha256&&isProgramCallId(t.registry_snapshot_sha256);
 }
 template<class Read,class Current>
-std::optional<AtaTrust> verifyAtaTrust(Read&& read,Current&& current,std::vector<std::uint8_t>* elf_out=nullptr){
+std::optional<AtaTrust> verifyAtaTrust(Read&& read,Current&& current,std::vector<std::uint8_t>* elf_out=nullptr,ProgramRegistryLookup* checked_lookup=nullptr){
     const auto pin=activeProgramRegistryPin();const auto zone=std::string(kAtaDeployment.zone),program=std::string(kAtaDeployment.program);
     if(pin.zone!=zone||!current())return std::nullopt;
     const auto before=lookupProgramRegistry(pin,zone,program,read,current);
@@ -121,6 +121,7 @@ std::optional<AtaTrust> verifyAtaTrust(Read&& read,Current&& current,std::vector
        after.registry_entry_hex!=before.registry_entry_hex)return std::nullopt;
     const auto bytes=decodeProgramActorHex(expected_header);
     if(elf_out)*elf_out=elf;
+    if(checked_lookup)*checked_lookup=after;
     return AtaTrust{programArtifactSha256(*bytes),programArtifactSha256(elf),sha256Hex(nlohmann::json{
         {"registry",pin.program},{"header",before.registry_header_hex},{"status",before.status},
         {"entry",before.registry_entry_hex?nlohmann::json(*before.registry_entry_hex):nlohmann::json(nullptr)}}.dump())};

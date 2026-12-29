@@ -8686,6 +8686,16 @@ void FieldWalletBackend::verifyApprovalProgramSource(
     if (!parsed || approvalProgramVerificationBusy() || walletState() != QStringLiteral("open"))
         return;
     const qulonglong requestId = *parsed;
+    // Foreign receive history runs in bounded 20-second slices in Core.
+    // Allow its surrounding program/holding/registry reads to finish too.
+    // Other source verification retains the original timeout.
+    bool foreignSource=false;
+    for(const auto& item:QJsonDocument::fromJson(approvalTransactionsJson().toUtf8()).array()){
+        const auto row=item.toObject();
+        if(row.value("requestId")==requestText && row.value("publicProgramId")==programId &&
+           foreignTokenRoute(row.value("tokenRoute").toString()))
+            foreignSource=true;
+    }
     const auto generation = ++m_programVerificationGeneration;
     const QString wallet = storagePath();
     setApprovalProgramVerificationJson(QString());
@@ -8693,7 +8703,7 @@ void FieldWalletBackend::verifyApprovalProgramSource(
     setApprovalProgramVerificationBusy(true);
     m_logos->field_wallet.approval_verify_program_sourceAsyncResult(
         requestId,
-        [this, generation, wallet, requestText, programId, zoneId](logos::AsyncResult<QString> outcome) {
+        [this, generation, wallet, requestText, programId, zoneId, foreignSource](logos::AsyncResult<QString> outcome) {
             if (generation != m_programVerificationGeneration || wallet != storagePath())
                 return;
             QJsonObject result;
@@ -8830,10 +8840,36 @@ void FieldWalletBackend::verifyApprovalProgramSource(
                     setApprovalError(QStringLiteral("Recipient verification is still in progress. Nothing has been signed or sent. Check again when ready."));
                 }
             }
+            if(foreignSource && shown.value("publicationBlocker")!="recipient_verification_in_progress" &&
+               shown.value("ownedPrivateReviewAvailable")!=true){
+                QString code;
+                if(!outcome.ok())code="source_rpc_unavailable";
+                else if(result.value("ok")==true)code="source_terms_unverified";
+                else if(QString::number(result.value("requestId").toVariant().toULongLong())==requestText &&
+                        result.value("programId")==programId && result.value("zoneId")==zoneId &&
+                        result.value("executionAuthorized")==false)
+                    code=result.value("code").toString();
+                const QMap<QString,QString> reasons{
+                    {"source_rpc_unavailable","The recipient or program check did not finish (network timeout or unavailable service)."},
+                    {"associated_source_context_unverified","The wallet or saved request context is no longer current."},
+                    {"associated_source_token_unverified","The token program evidence could not be verified."},
+                    {"associated_source_ata_unverified","The associated holding program evidence could not be verified."},
+                    {"associated_source_recipient_unverified","The recipient's token receive evidence could not be verified."},
+                    {"associated_source_recipient_network_unavailable","The network could not provide the recipient evidence needed for verification."},
+                    {"associated_source_recipient_history_unavailable","The network did not provide the complete token initialization history."},
+                    {"associated_source_holding_unverified","The source token holding could not be verified."},
+                    {"associated_source_runtime_unavailable","The required token payment route is unavailable."},
+                    {"source_terms_unverified","The program evidence or exact saved payment terms did not match."}
+                };
+                if(!reasons.contains(code))code="source_verification_unavailable";
+                shown.insert("publicationBlocker",code);
+                setApprovalError(reasons.value(code,"The recipient or program check could not be verified.")+
+                    QStringLiteral(" Retry verification. Nothing signed or sent."));
+            }
             setApprovalProgramVerificationJson(QString::fromUtf8(
                 QJsonDocument(shown).toJson(QJsonDocument::Compact)));
             setApprovalProgramVerificationBusy(false);
-        }, Timeout(30000));
+        }, Timeout(foreignSource ? 90000 : 30000));
 }
 
 void FieldWalletBackend::clearApprovalProgramVerification()
@@ -8929,7 +8965,7 @@ void FieldWalletBackend::reviewProgramFeeImpl(QString requestText,int bufferPerc
                     setApprovalError(QStringLiteral("The network advanced during fee calculation. Review fee again. Nothing was signed or sent."));
                 else if((r.value("code")=="associated_token_quote_unavailable"||r.value("code")=="associated_private_token_quote_unavailable"))
                     setApprovalError(QStringLiteral("The associated holding fee could not be calculated from current network state. Review fee again. Nothing was signed or sent."));
-                else if(r.value("code")=="associated_token_quote_invalid")
+                else if(r.value("code")=="associated_token_quote_invalid"||r.value("code")=="associated_private_token_quote_invalid"||r.value("code")=="ata_private_terms_changed")
                     setApprovalError(QStringLiteral("The holding fee did not match the reviewed operation. Nothing was signed or sent."));
                 else if(r.value("code")=="token_receive_link_requires_fresh_holder")
                     setApprovalError(QStringLiteral("This account is no longer fresh. Cancel this draft and choose an unused private account for receiving from other wallets. Nothing was signed or sent."));
@@ -8943,9 +8979,19 @@ void FieldWalletBackend::reviewProgramFeeImpl(QString requestText,int bufferPerc
                     setApprovalError(QStringLiteral("Wallet sync could not be saved safely. Reopen Field Wallet and sync before reviewing again. Nothing was signed or sent."));
                 else if(r.value("code")=="token_quote_fee_state_unavailable")
                     setApprovalError(QStringLiteral("Current network fee state could not be verified. Review fee again. Nothing was signed or sent."));
-                else if(r.value("code")=="token_quote_account_unverified"||r.value("code")=="token_quote_holding_unverified"||r.value("code")=="token_quote_holding_changed")
+                else if(r.value("code")=="ata_private_context_unverified"||r.value("code")=="associated_private_token_context_unverified")
+                    setApprovalError(QStringLiteral("The wallet or saved token request context is no longer current. Keep the draft and reopen it. Nothing was signed or sent."));
+                else if(r.value("code")=="ata_private_quote_snapshot_changed")
+                    setApprovalError(QStringLiteral("The recipient and fee snapshots no longer match. Review fee again. Nothing was signed or sent."));
+                else if(r.value("code")=="ata_private_receiver_unverified")
+                    setApprovalError(QStringLiteral("The recipient token evidence could not be verified for the fee review. Nothing was signed or sent."));
+                else if(r.value("code")=="ata_private_network_unverified"||r.value("code")=="ata_private_quote_unavailable")
+                    setApprovalError(QStringLiteral("The current network state or fee simulation could not be verified. Nothing was signed or sent."));
+                else if(r.value("code")=="ata_private_approved_fee_changed")
+                    setApprovalError(QStringLiteral("The fee terms could not be verified against current funds and network limits. Nothing was signed or sent."));
+                else if(r.value("code")=="token_quote_account_unverified"||r.value("code")=="ata_private_account_unverified"||r.value("code")=="ata_private_holding_unverified"||r.value("code")=="token_quote_holding_unverified"||r.value("code")=="token_quote_holding_changed")
                     setApprovalError(QStringLiteral("The token holding or account could not be verified. Choose Later and sync before reviewing again. Nothing was signed or sent."));
-                else if(r.value("code")=="token_deployment_unverified"||r.value("code")=="token_quote_catalog_unavailable")
+                else if(r.value("code")=="ata_private_program_unverified"||r.value("code")=="token_deployment_unverified"||r.value("code")=="token_quote_catalog_unavailable")
                     setApprovalError(QStringLiteral("Token program evidence could not be verified. Check Registry and review fee again. Nothing was signed or sent."));
                 else if(r.value("code")=="token_quote_balance_unavailable")
                     setApprovalError(QStringLiteral("The native fee balance could not be verified. Sync and review again. Nothing was signed or sent."));
@@ -9038,7 +9084,7 @@ void FieldWalletBackend::reviewProgramFeeImpl(QString requestText,int bufferPerc
             setApprovalProgramVerificationJson(QString::fromUtf8(QJsonDocument(shown).toJson(QJsonDocument::Compact)));
         };
     if(privateRoute)
-        m_logos->field_wallet.approval_review_owned_private_token_callAsyncResult(*id,qulonglong(bufferPercent),callback,Timeout(60000));
+        m_logos->field_wallet.approval_review_owned_private_token_callAsyncResult(*id,qulonglong(bufferPercent),callback,Timeout(shown.value("tokenRoute")=="public_associated_to_foreign_private_token_v1"?180000:60000));
     else if(!requestGenericFee(m_logos->field_wallet,*id,qulonglong(bufferPercent),callback)){
         setApprovalProgramVerificationBusy(false);setApprovalError(QStringLiteral("Unsigned fee review unavailable."));
     }
@@ -9099,6 +9145,7 @@ void FieldWalletBackend::executeProgramImpl(QString requestText,QString digest,b
             const auto reason=r.value("reason").toString();
             QString explanation=QStringLiteral("The final checks could not be completed.");
             if(reason=="token_quote_head_changed")explanation=QStringLiteral("The network advanced during confirmation.");
+            else if(reason=="ata_private_quote_snapshot_changed")explanation=QStringLiteral("Recipient and fee snapshots did not match, and canonical continuity could not be verified.");
             else if(reason=="recipient_verification_in_progress"||reason=="ata_private_receiver_unverified"||reason=="ata_private_history_unverified")explanation=QStringLiteral("The recipient could not be verified at the current head.");
             else if(reason=="ata_private_approved_fee_changed"||reason=="ata_private_fee_invalid"||reason=="fee_exceeds_review"||reason=="generic_quote_changed"||reason=="insufficient_balance")explanation=QStringLiteral("Fee or gas terms changed.");
             else if(reason=="ata_private_terms_changed"||reason=="ata_private_context_changed"||reason=="generic_context_changed")explanation=QStringLiteral("The reviewed transaction terms changed.");

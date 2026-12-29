@@ -4833,24 +4833,50 @@ std::string FieldWalletModule::approval_verify_program_source(
         const auto& q=*request;const bool foreign=q.token_route==token_review::kAssociatedForeignPrivateRoute;
         auto out=token_review::associatedPrivatePresentation(q.token_route,q.account_id,q.token_private_recipient,q.token_definition,q.program_instruction_hex.substr(194));
         const auto current=[&](){return associatedPrivateContext(q,false);};
+        // Report only fixed categories, never an RPC diagnostic or private request.
+        const auto refusal=[&](const char* code){
+            return nlohmann::json{{"ok",false},{"code",code},{"requestId",request_id},{"programId",q.program_id},
+                {"zoneId",q.program_zone_id},{"executionAuthorized",false}}.dump();
+        };
+        if(foreign&&!current())return refusal("associated_source_context_unverified");
         auto read=[&](std::string_view id)->std::optional<std::string>{
             if(!current())return std::nullopt;logos::CallError e;auto raw=walletRuntime().lez_core.get_account_public(std::string(id),&e);
             return e.ok()&&current()?std::optional<std::string>(raw):std::nullopt;
         };
-        const auto token=token_review::verifyCanonicalTokenTrust(q.program_zone_id,kTokenDeployment.program,read,current);
-        const auto ata=token_review::verifyAtaTrust(read,current);
-        const auto foreign_evidence=foreign&&current()?walletRuntime().lez_core.verifyForeignTokenReceiveRequest(q.token_receive_request,q.token_definition):std::optional<nlohmann::json>{};
-        if(current()&&token_review::recipientVerificationPending(foreign_evidence))return token_review::recipientVerificationPendingResponse();
+        FieldSessionStatus receive_status=FIELD_SESSION_INVALID_INPUT;
+        const auto foreign_evidence=foreign&&current()?walletRuntime().lez_core.verifyForeignTokenReceiveRequest(q.token_receive_request,q.token_definition,&receive_status):std::optional<nlohmann::json>{};
+        if(foreign&&!current())return refusal("associated_source_context_unverified");
+        if(token_review::recipientVerificationPending(foreign_evidence))return token_review::recipientVerificationPendingResponse();
         const bool verified_foreign=foreign_evidence&&foreign_evidence->value("recipient",std::string{})==q.token_private_recipient&&
             foreign_evidence->value("requestHash",std::string{})==q.token_receive_request_sha256;
+        if(foreign&&!verified_foreign)return refusal(receive_status==FIELD_SESSION_NETWORK?"associated_source_recipient_network_unavailable":receive_status==FIELD_SESSION_MISSING_HISTORY?"associated_source_recipient_history_unavailable":"associated_source_recipient_unverified");
+        // Check the resumable recipient history first. A pending slice cannot
+        // authorize anything and need not repeat both outer attestations; a
+        // completed slice still performs all evidence checks below.
+        const auto token=token_review::verifyCanonicalTokenTrust(q.program_zone_id,kTokenDeployment.program,read,current);
+        if(foreign&&!current())return refusal("associated_source_context_unverified");
+        if(foreign&&!token)return refusal("associated_source_token_unverified");
+        ProgramRegistryLookup checked_ata_registry;
+        const auto ata=token_review::verifyAtaTrust(read,current,nullptr,&checked_ata_registry);
+        if(foreign&&!current())return refusal("associated_source_context_unverified");
+        if(foreign&&!ata)return refusal("associated_source_ata_unverified");
         const auto raw=current()?walletRuntime().lez_core.getAssociatedPublicHolding(q.account_id,q.token_definition):std::optional<std::string>{};
         const auto holding=inspectTokenHolding(raw.value_or(std::string{}),q.token_definition,std::string(kTokenDeployment.program));
+        if(foreign&&!current())return refusal("associated_source_context_unverified");
+        if(foreign&&holding.status!="initialized")return refusal("associated_source_holding_unverified");
+        if(foreign&&!walletRuntime().lez_core.associatedPrivateTokenRuntimeAvailable())return refusal("associated_source_runtime_unavailable");
+        // The exact post-ELF registry observation was checked against its
+        // pre-read by verifyAtaTrust; don't issue three identical reads
+        // solely to present that evidence. The fee path re-verifies it.
+        const auto registry=programRegistryJson(activeProgramRegistryPin(),
+            foreign?checked_ata_registry:programRegistryLookup(q));
+        if(foreign&&!current())return refusal("associated_source_context_unverified");
         const bool ready=token&&ata&&holding.status=="initialized"&&current()&&(!foreign||verified_foreign)&&
             walletRuntime().lez_core.associatedPrivateTokenRuntimeAvailable();
         out.update(nlohmann::json{{"ok",true},{"requestId",request_id},{"accountId",q.account_id},{"zoneId",q.program_zone_id},{"programId",q.program_id},
             {"associatedPrivateTokenReviewAvailable",ready},{"ownedPrivateReviewAvailable",ready},{"publicationAvailable",false},
             {"publicationBlocker",ready?"owned_private_token_dedicated_review_required":"associated_private_token_context_unverified"},{"executionAuthorized",false},
-            {"artifactStatus",ata?"deployment_image_verified":"unverified"},{"registry",programRegistryJson(activeProgramRegistryPin(),programRegistryLookup(q))},
+            {"artifactStatus",ata?"deployment_image_verified":"unverified"},{"registry",registry},
             {"tokenTrust",token?token_review::tokenTrustJson(token->trust,q.program_zone_id,kTokenDeployment.program):nlohmann::json(nullptr)},
             {"ataTrust",ata?token_review::ataTrustPresentation(*ata):nlohmann::json(nullptr)},
             {"effectPreview",{{"decodeStatus","decoded"},{"instructionHex",q.program_instruction_hex},{"effectScope",q.token_route}}},
@@ -5355,10 +5381,10 @@ std::string FieldWalletModule::wallet_get_token_receive_link(const std::string& 
     const auto current=[&]{return scope==activeWalletScope()&&zone==providerGrantZone()&&wallet_open_&&
         !sync_incomplete_&&!zone_bound_pending_reopen_;};
     auto refusal=[&](FieldSessionStatus status,bool known=false){
-        return connectionRefusal(status==FIELD_SESSION_HISTORY_PENDING?(known?"token_receive_saved_history_pending":"token_receive_history_pending"):
+        return connectionRefusal((status==FIELD_SESSION_HISTORY_PENDING||status==FIELD_SESSION_HEAD_ADVANCED)?(known?"token_receive_saved_history_pending":"token_receive_history_pending"):
             status==FIELD_SESSION_NO_COMPATIBLE_HISTORY?"token_receive_history_unsupported":
             status==FIELD_SESSION_STORAGE?"token_receive_history_storage_unverified":
-            status==FIELD_SESSION_NETWORK?"token_receive_history_unavailable":"token_receive_link_unavailable");
+            (status==FIELD_SESSION_NETWORK||status==FIELD_SESSION_MISSING_HISTORY)?"token_receive_history_unavailable":"token_receive_link_unavailable");
     };
     const auto matching=[&](const auto& q){
         return field::receiveLinkTokenRequest(q)&&q.wallet_storage_path==scope&&q.program_zone_id==zone&&
@@ -5512,7 +5538,11 @@ std::string FieldWalletModule::approval_review_owned_private_token_call(uint64_t
             q->caller_key,q->account_id,q->token_definition,q->token_private_recipient,q->program_instruction_hex.substr(194),q->token_receive_request,
             foreign,true,foreign};
         field::official_lez::AssociatedPrivateQuoteReply reply;
-        const auto retry_deadline=std::chrono::steady_clock::now()+std::chrono::seconds(20);
+        // This read-only loop can spend 20 seconds checking recipient
+        // history before program/holding RPC work completes. Preserve the
+        // same maximum of three attempts; admit another only on the existing
+        // certified head-change or sync-needed condition.
+        const auto retry_deadline=std::chrono::steady_clock::now()+std::chrono::seconds(foreign?90:20);
         for(unsigned attempt=0;attempt<3;++attempt){
             if(attempt&&std::chrono::steady_clock::now()>=retry_deadline)break;
             if(!foreign){
@@ -5756,7 +5786,11 @@ std::string FieldWalletModule::approval_execute_owned_private_token_call(uint64_
             return foreign&&current()&&walletRuntime().lez_core.hasWalletLock()&&
                 transaction_state_.certifiedUnsignedAssociatedForeign(request_id,async_q->wallet_storage_path,async_q->program_zone_id);
         };
-        const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(25);
+        // Soft admission bound: no further read-only attempt starts
+        // after 90 seconds; at most three attempts, including the first.
+        // The existing in-flight operation and submitted proof life cycle
+        // finish normally and still require the exact reviewed approval.
+        const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(90);
         // Repeat only a proven head-change refusal, while the user's exact
         // approved digest, limits, scope and recipient remain unchanged.
         // Every repetition starts before dispatch, after durable no-attempt

@@ -49,6 +49,7 @@ std::string Testimonial::run(Step step)
         {"accounts", impl_->flow.accounts()},
         {"selectedAccount", impl_->flow.selectedAccount()},
         {"requestId", impl_->flow.requestId()},
+        {"proposalBound", impl_->flow.proposalBound()},
         {"idlStatus", impl_->flow.idlStatus()},
         {"recordVerified", impl_->flow.stage() == field::testimonial::Stage::Published}};
     if (!ok)

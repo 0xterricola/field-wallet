@@ -705,7 +705,7 @@ Rectangle {
 
         clearProgramVerification()
 
-        programReviewOperation = forFee === true ? "fee" : "registry"
+        programReviewOperation = forFee === true ? (foreignTokenApproval ? "recipient" : "fee") : "registry"
         if (forFee !== true) { walletFeeAutoPendingKey = ""; walletRegistryRetryPending = false }
         programVerificationKey = providerApprovalKey
 
@@ -15928,7 +15928,7 @@ Rectangle {
                     objectName: "providerApprovalHeader"
                     centered: providerApprovalDialogBox.processing
                     title: providerApprovalDialogBox.reviewingProgram
-                        ? ((root.walletFeeEntryKey || root.programReviewOperation === "fee") ? "Calculating fee…" : "Checking registry…" )
+                        ? (root.programReviewOperation === "recipient" ? "Checking recipient…" : (root.walletFeeEntryKey || root.programReviewOperation === "fee") ? "Calculating fee…" : "Checking registry…" )
                         : providerApprovalDialogBox.submitting
                         ? (root.walletTokenInitialization ? "Creating holding…" : "Submitting transaction…")
                         : root.walletTokenApproval
@@ -16315,6 +16315,8 @@ Rectangle {
 
                         text: root.approvalError.length ? root.approvalError
                             : root.approvalStatusUncertain ? "Draft status not verified. Check status before taking further action."
+                            : root.foreignTokenApproval && !root.programExecutionAvailable
+                            ? "Recipient or program verification did not finish. Retry verification. Nothing signed or sent."
                             : "Fee could not be verified. Retry fee review. Nothing signed or sent."
                         color: fieldTheme.error
                         font.pixelSize: 9
@@ -16918,7 +16920,7 @@ Rectangle {
                             Layout.fillHeight: true
                             visible: root.walletTokenApproval && !root.genericProgramFee
                             visualRole: "primary"
-                            text: root.approvalBusy ? "Checking status…" : root.programSourceVerifying ? "Calculating…" : root.approvalStatusUncertain ? "Check status" : "Retry fee review"
+                            text: root.approvalBusy ? "Checking status…" : root.programSourceVerifying ? "Calculating…" : root.approvalStatusUncertain ? "Check status" : root.foreignTokenApproval && !root.programExecutionAvailable ? "Retry verification" : "Retry fee review"
                             enabled: !root.programSourceVerifying && !root.approvalBusy
                                 && (root.approvalStatusUncertain || root.programExecutionAvailable || root.programVerificationPossible)
                             onClicked: {
@@ -16958,7 +16960,7 @@ Rectangle {
                         text: providerApprovalDialogBox.submitting
                             ? "Keep Field Wallet open."
                             : providerApprovalDialogBox.reviewingProgram
-                            ? (root.walletTokenApproval ? "Saved in Drafts. Nothing signed or sent." : "Nothing signed or sent.")
+                            ? (root.walletTokenApproval ? (root.programReviewOperation === "recipient" ? "Checking recipient and program evidence. Saved in Drafts. Nothing signed or sent." : "Saved in Drafts. Nothing signed or sent.") : "Nothing signed or sent.")
                             : root.approvalError.length > 0
                             ? "Read the result above before proceeding."
                             : root.walletTokenApproval && !root.genericProgramFee

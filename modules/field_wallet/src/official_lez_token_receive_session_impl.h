@@ -63,14 +63,16 @@ inline nlohmann::json tokenReceiveEvidenceJson(const FieldTokenReceiveEvidence& 
         {"verifiedHead",bytesToHex(e.head_hash,32)},{"historyHash",bytesToHex(e.history_hash,32)},
         {"headHeight",std::to_string(e.head_height)},{"recoveryBound",e.recovery_bound}};
 }
-inline std::optional<nlohmann::json> Session::verifyForeignTokenReceiveRequest(const std::string& link,const std::string& definition){
+inline std::optional<nlohmann::json> Session::verifyForeignTokenReceiveRequest(const std::string& link,const std::string& definition,FieldSessionStatus* status){
+    if(status)*status=FIELD_SESSION_INVALID_INPUT;
     std::lock_guard guard(mutex_);
     const auto current=[&]{return leaseUsableLocked();};
     auto trust=tokenCommonLocked(current,false);if(!trust)return std::nullopt;
     FieldSessionStatus verification=FIELD_SESSION_INVALID_INPUT;
     auto e=verifyLinkLocked(link,definition,trust->trust,nullptr,&verification);
+    if(status)*status=verification;
     if(!e){
-        if(verification==FIELD_SESSION_HISTORY_PENDING)
+        if(verification==FIELD_SESSION_HISTORY_PENDING||verification==FIELD_SESSION_HEAD_ADVANCED)
             return nlohmann::json{{"code","recipient_verification_in_progress"},{"retryable",true}};
         return std::nullopt;
     }
@@ -180,7 +182,7 @@ inline Session::ForeignPrepared Session::foreignQuoteLocked(const ForeignTokenRe
     FieldSessionStatus verification=FIELD_SESSION_INVALID_INPUT;
     auto evidence=verifyLinkLocked(request.link,request.definition,common->trust,pinned,&verification);
     if(!evidence||evidence->head_height!=before.height||bytesToHex(evidence->recipient,32)!=request.recipient){
-        if(verification==FIELD_SESSION_HISTORY_PENDING)out.reply.operation=ownedPrivateFailure("recipient_verification_in_progress");
+        if(verification==FIELD_SESSION_HISTORY_PENDING||verification==FIELD_SESSION_HEAD_ADVANCED)out.reply.operation=ownedPrivateFailure("recipient_verification_in_progress");
         return out;
     }
     FfiAccountList inventory{};if(rust::listAccounts(handle_,&inventory)!=FfiOperationError_Success)return out;
@@ -378,7 +380,7 @@ inline Session::LinkPrepared Session::linkQuoteLocked(const ReceiveLinkRequest& 
         if(!init||!hexToBytes32(pinned->verified_head,&old_head))return out;
         const auto verification=field_session_token_head_descendant(handle_,&*init,pinned->root.height,&old_head.data,height,&head);
         if(verification!=FIELD_SESSION_SUCCESS){
-            if(verification==FIELD_SESSION_HISTORY_PENDING)out.reply.operation=ownedPrivateFailure("recipient_verification_in_progress");
+            if(verification==FIELD_SESSION_HISTORY_PENDING||verification==FIELD_SESSION_HEAD_ADVANCED)out.reply.operation=ownedPrivateFailure("recipient_verification_in_progress");
             return out;
         }
         auto comparison=i;comparison.root=pinned->root;comparison.root.identity=i.root.identity;

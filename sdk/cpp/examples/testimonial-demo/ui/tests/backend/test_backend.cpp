@@ -9,10 +9,10 @@ namespace {
 const QString kA(64, 'a');
 
 QString reply(const QString& stage, bool ok = true, const QString& error = {},
-              const QString& selected = {}, const QString& request = {})
+              const QString& selected = {}, const QString& request = {}, bool bound = false)
 {
     QJsonObject o{{"ok", ok}, {"stage", stage}, {"accounts", QJsonArray{kA}},
-                  {"selectedAccount", selected}, {"requestId", request}};
+                  {"selectedAccount", selected}, {"requestId", request}, {"proposalBound", bound}};
     if (!error.isEmpty()) o.insert("error", error);
     return QString::fromUtf8(QJsonDocument(o).toJson(QJsonDocument::Compact));
 }
@@ -86,11 +86,40 @@ private slots:
         testimonial_test::state.transportFailure = false;
         b.propose("Field works", "");
         QCOMPARE(testimonial_test::state.calls.count("propose"), 1);
-        // A read-only refresh with a clear module answer releases the lock.
+        // A valid Connected/no-request or unbound candidate cannot resolve the lost ACK.
+        testimonial_test::state.reply = reply("connected", true, {}, kA);
+        b.refreshStatus();
+        QVERIFY(b.proposalLocked());
         testimonial_test::state.reply = reply("awaiting_approval", true, {}, kA, "21");
-        b.refreshState();
+        b.refreshStatus();
+        QVERIFY(b.proposalLocked());
+        // An acknowledged exact module proposal releases the UI transport lock.
+        testimonial_test::state.reply = reply("awaiting_approval", true, {}, kA, "21", true);
+        b.refreshStatus();
         QVERIFY(!b.proposalLocked());
         QCOMPARE(shown(b).value("stage").toString(), QString("awaiting_approval"));
+    }
+
+    void lostSecondProposalCannotRecoverOldRejectedId() {
+        TestimonialBackend b;
+        testimonial_test::state.reply=reply("rejected",true,{},kA,"21",true);
+        b.refreshState();
+        testimonial_test::state.transportFailure=true;
+        b.propose("new",""); QVERIFY(b.proposalLocked());
+        testimonial_test::state.transportFailure=false;
+        b.refreshStatus();
+        QVERIFY(b.proposalLocked());
+        QCOMPARE(shown(b).value("stage").toString(),QString("unknown"));
+        b.propose("new","");
+        QCOMPARE(testimonial_test::state.calls.count("propose"),1);
+        testimonial_test::state.reply=reply("awaiting_approval",true,{},QString(64,'b'),"22",true);
+        b.refreshStatus(); QVERIFY(b.proposalLocked());
+        testimonial_test::state.reply=reply("connected",true,{},kA,"22",true);
+        b.refreshStatus(); QVERIFY(b.proposalLocked());
+        testimonial_test::state.reply=reply("awaiting_approval",true,{},kA,"022",true);
+        b.refreshStatus(); QVERIFY(b.proposalLocked());
+        testimonial_test::state.reply=reply("awaiting_approval",true,{},kA,"22",true);
+        b.refreshStatus(); QVERIFY(!b.proposalLocked());
     }
 
     void busyStatusAfterApprovalKeepsRequestUntilReconciliation() {

@@ -133,8 +133,26 @@ inline Session::AssociatedPrivatePrepared Session::associatedPrivateQuoteLocked(
             if(verification==FIELD_SESSION_HISTORY_PENDING){
                 out.reply.operation=ownedPrivateFailure("recipient_verification_in_progress");
                 out.reply.refusal="recipient_verification_in_progress";
-            }else if(evidence&&(evidence->head_height!=out.height||std::memcmp(evidence->head_hash,out.head,32)))
+            }else if(verification==FIELD_SESSION_HEAD_ADVANCED)
                 out.reply.refusal="token_quote_head_changed";
+            else if(evidence&&(evidence->head_height!=out.height||std::memcmp(evidence->head_hash,out.head,32))){
+                out.reply.refusal="ata_private_quote_snapshot_changed";
+                // A fully verified newer recipient head can legitimately
+                // arrive while the earlier fee snapshot is being observed.
+                // Reuse the existing read-only bounded descendant verifier:
+                // exact old hash, contiguous blocks, no loader mutation,
+                // exact new head, zone and program header. Never reuse either
+                // mismatching observation as a fee or dispatch approval.
+                if(associatedRecipientHeadAdvanced(out.height,bytesToHex(out.head,32),
+                    evidence->head_height,bytesToHex(evidence->head_hash,32),
+                    bytesToHex(evidence->recipient,32)==request.recipient,current(),[&]{
+                        auto scoped=makeReceiveInit(zone_,request.definition,request.recipient,request.owner,
+                            common->trust,common->packed);
+                        return scoped&&field_session_token_head_descendant(handle_,&*scoped,out.height,&out.head,
+                            evidence->head_height,&evidence->head_hash)==FIELD_SESSION_SUCCESS&&current();
+                    }))
+                    out.reply.refusal="token_quote_head_changed";
+            }
             return out;
         }
         out.evidence=*evidence;i.request_hash=bytesToHex(evidence->link_hash,32);i.init_hash=bytesToHex(evidence->init_tx,32);

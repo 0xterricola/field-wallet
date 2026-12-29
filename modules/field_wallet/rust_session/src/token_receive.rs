@@ -28,7 +28,7 @@ const SEGMENTS: [&str; 3] = [FIRST_SEGMENT,
 // Deliberately sanitized categorical errors: never print request bytes or raw upstream errors.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReceiveError { Format, Keys, Policy, WrongZone, WrongDefinition, Network, MissingHistory,
-    InvalidHistory, ProgramChanged, InvalidInitialization, MissingCommitment, HeadChanged,
+    InvalidHistory, ProgramChanged, InvalidInitialization, MissingCommitment, HeadChanged, HeadAdvanced,
     NotFresh, NotOwned, Amount, Delivery, HistoryPending, NoCompatibleHistory }
 type Result<T> = std::result::Result<T, ReceiveError>;
 fn bytes32(hexstr:&str)->[u8;32] { hex::decode(hexstr).expect("constant hex").try_into().expect("constant length") }
@@ -377,8 +377,10 @@ async fn verify_history<C:WalletSequencerClient>(client:&C,r:&TokenReceiveReques
         tokio::task::yield_now().await;
     }
     if !prefix_verified||p.block!=head_hash{return Err(ReceiveError::InvalidHistory)}
-    if header(client,policy).await?!=first_header||head(client).await?!=(height,head_hash)||
-        client.get_zone_id().await.map_err(|_|ReceiveError::Network)?!=r.zone{return Err(ReceiveError::HeadChanged)}
+    if header(client,policy).await?!=first_header{return Err(ReceiveError::HeadChanged)}
+    let last_head=head(client).await?;
+    if client.get_zone_id().await.map_err(|_|ReceiveError::Network)?!=r.zone{return Err(ReceiveError::HeadChanged)}
+    confirm_observed_head(client,(height,head_hash),last_head).await?;
     p.remember_anchor();cache.store(&p);
     Ok(VerifiedReadiness{link_digest:r.fingerprint(),height,head:head_hash,history:p.digest().ok_or(ReceiveError::InvalidHistory)?,header:first_header})
 }
@@ -430,13 +432,31 @@ async fn descendant_history<C:WalletSequencerClient>(client:&C,policy:&TokenRece
 /// arrived, recompute full readiness and refresh the normal review; never
 /// silently dispatch based on stale proof. A polling gap cannot bind a mutable
 /// public root at settlement.
+// A strictly greater observed height is retryable only as a fresh
+// read-only verification; no old proof/approval remains usable. A regression
+// or same-height different hash is not a retryable progression.
+fn check_observed_head(expected:(u64,HashType),observed:(u64,HashType))->Result<()> {
+    if observed==expected{Ok(())}
+    else if observed.0>expected.0{Err(ReceiveError::HeadAdvanced)}
+    else{Err(ReceiveError::HeadChanged)}
+}
+pub(crate) async fn confirm_observed_head<C:WalletSequencerClient>(client:&C,expected:(u64,HashType),observed:(u64,HashType))->Result<()> {
+    if check_observed_head(expected,observed)==Err(ReceiveError::HeadAdvanced){
+        let previous=client.get_block(expected.0).await.map_err(|_|ReceiveError::Network)?.ok_or(ReceiveError::MissingHistory)?;
+        block_integrity(&previous,expected.0,None)?;
+        if previous.header.hash!=expected.1{return Err(ReceiveError::HeadChanged)}
+        return Err(ReceiveError::HeadAdvanced)
+    }
+    check_observed_head(expected,observed)
+}
 pub async fn recheck<C:WalletSequencerClient>(client:&C,r:&TokenReceiveRequest,policy:&TokenReceivePolicy,verified:&VerifiedReadiness)->Result<()> {
     bounded(async{
         policy.check(r,r.definition)?;
         if verified.link_digest!=r.fingerprint() || client.get_zone_id().await.map_err(|_|ReceiveError::Network)?!=r.zone
-            || header(client,policy).await?!=verified.header || head(client).await?!=(verified.height,verified.head)
-            || client.get_zone_id().await.map_err(|_|ReceiveError::Network)?!=r.zone{return Err(ReceiveError::HeadChanged)}
-        Ok(())
+            || header(client,policy).await?!=verified.header{return Err(ReceiveError::HeadChanged)}
+        let last_head=head(client).await?;
+        if client.get_zone_id().await.map_err(|_|ReceiveError::Network)?!=r.zone{return Err(ReceiveError::HeadChanged)}
+        confirm_observed_head(client,(verified.height,verified.head),last_head).await
     }).await
 }
 
@@ -683,4 +703,14 @@ mod history_cache_tests {
             assert_eq!(bounded_for(Duration::from_secs(1),async{Ok(7)}).await,Ok(7));
         });
     }
+}
+
+#[cfg(test)]
+#[test]
+fn observed_head_categories_refuse_forks_and_distinguish_advances(){
+    let old=(12,HashType([1;32]));
+    assert_eq!(check_observed_head(old,old),Ok(()));
+    assert_eq!(check_observed_head(old,(13,HashType([2;32]))),Err(ReceiveError::HeadAdvanced));
+    assert_eq!(check_observed_head(old,(12,HashType([2;32]))),Err(ReceiveError::HeadChanged));
+    assert_eq!(check_observed_head(old,(11,HashType([2;32]))),Err(ReceiveError::HeadChanged));
 }

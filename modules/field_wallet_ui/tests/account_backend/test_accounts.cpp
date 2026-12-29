@@ -759,6 +759,37 @@ private slots:
             st.programQuoteReply=account_test::encode(foreignQuote);backend.reviewOwnedPrivateTokenFee("9",10);
             return QJsonDocument::fromJson(backend.approvalProgramVerificationJson().toUtf8()).object().contains("feeReview");
         };
+        // A cold history slice + supporting reads exceeds the old 30s SDK
+        // budget. The controlled remote stub applies the actual timeout to
+        // simulated latency; two incomplete slices must remain read-only.
+        listForeign(true);
+        st.programSourceLatency=45000;
+        for(int slice=0;slice<2;++slice){
+            st.programSourceReply=account_test::encode({{"ok",false},{"code","recipient_verification_in_progress"},{"retryable",true}});
+            backend.verifyApprovalProgramSource("9",ataProgram,tokenZone);
+            QCOMPARE(st.programSourceTimeout,90000);
+            QCOMPARE(QJsonDocument::fromJson(backend.approvalProgramVerificationJson().toUtf8()).object().value("publicationBlocker"),QJsonValue("recipient_verification_in_progress"));
+        }
+        st.programSourceReply=account_test::encode(foreignSource);
+        backend.verifyApprovalProgramSource("9",ataProgram,tokenZone);
+        QVERIFY(QJsonDocument::fromJson(backend.approvalProgramVerificationJson().toUtf8()).object().value("ownedPrivateReviewAvailable")==true);
+        st.programSourceLatency=95000;
+        backend.verifyApprovalProgramSource("9",ataProgram,tokenZone);
+        QVERIFY(backend.approvalError().contains("network timeout"));
+        QVERIFY(QJsonDocument::fromJson(backend.approvalProgramVerificationJson().toUtf8()).object().value("ok")==false);
+        st.programSourceLatency=0;
+        st.programSourceReply=account_test::encode({{"ok",false},{"code","associated_source_holding_unverified"},{"requestId",9},{"programId",ataProgram},{"zoneId",tokenZone},{"executionAuthorized",false}});
+        backend.verifyApprovalProgramSource("9",ataProgram,tokenZone);
+        QVERIFY(backend.approvalError().contains("source token holding"));
+        // Delayed old successful source callback cannot resurrect a closed
+        // review or authorize execution after generation invalidation.
+        st.programSourceReply=account_test::encode(foreignSource);st.deferProgramSource=true;
+        backend.verifyApprovalProgramSource("9",ataProgram,tokenZone);
+        QVERIFY(backend.approvalProgramVerificationBusy());
+        backend.clearApprovalProgramVerification();
+        auto delayed=std::move(st.programSourceCallback);delayed();
+        QVERIFY(backend.approvalProgramVerificationJson().isEmpty());
+        QVERIFY(!backend.approvalProgramVerificationBusy());st.deferProgramSource=false;
         QVERIFY(foreignReview());
         st.privateTokenExecuteReply=account_test::encode({{"ok",false},{"requestId",9},{"status","not_sent"},
             {"code","associated_private_not_sent"},{"reason","token_quote_head_changed"}});

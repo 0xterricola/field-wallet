@@ -197,6 +197,7 @@ Rectangle {
         if (!appState || appState.ok !== false || !appState.error)
             return ""
         switch (appState.error) {
+        case "proposal_recovery_unverified": return "The original proposal is not verified yet. Check Field Wallet; do not propose again."
         case "proposal_outcome_unknown":
             return "The proposal's reply was lost. Refresh to see what the app holds before doing anything else."
         case "permission_denied": return "Field Wallet has not granted this account to the app."
@@ -307,9 +308,10 @@ Rectangle {
                 }
                 ActionButton {
                     objectName: "refreshStatusButton"
-                    text: root.stage === "awaiting_approval" && root.appState && root.appState.idlStatus !== "attached"
+                    text: root.stage === "unknown" && root.appState && root.appState.requestId === ""
+                        ? "Check original proposal" : root.stage === "awaiting_approval" && root.appState && root.appState.idlStatus !== "attached"
                         ? "Retry IDL check" : "Refresh status"
-                    visible: root.appState && root.appState.requestId !== "" &&
+                    visible: root.appState && (root.stage === "unknown" || root.appState.requestId !== "") &&
                         root.stage !== "idle" && root.stage !== "awaiting_connection"
                     enabled: !!root.backend && !root.busy
                     onClicked: root.backend.refreshStatus()

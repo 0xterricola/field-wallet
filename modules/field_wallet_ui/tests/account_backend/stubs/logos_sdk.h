@@ -10,7 +10,7 @@
 #include <vector>
 #include <string>
 
-struct Timeout { explicit Timeout(int) {} };
+struct Timeout { explicit Timeout(int ms): milliseconds(ms) {} int milliseconds; };
 namespace logos {
 template<class T> struct AsyncResult {
     T value;
@@ -112,6 +112,9 @@ struct State {
     QStringList lastDisconnect;
     QString connectionApprovalReply;
     QString programSourceReply;
+    int programSourceTimeout=0, programSourceLatency=0;
+    bool deferProgramSource=false;
+    std::function<void()> programSourceCallback;
     QString programQuoteReply;
     QString privateTokenExecuteReply;
     int privateTokenPrepares = 0, privateTokenReviews = 0, privateTokenExecutes = 0;
@@ -1191,16 +1194,22 @@ struct TestFieldWallet {
 
     template<class Callback>
     void approval_verify_program_sourceAsyncResult(qulonglong requestId,
-                                                        Callback cb, Timeout)
+                                                        Callback cb, Timeout timeout)
     {
         ++account_test::state.sourceVerifications;
+        account_test::state.programSourceTimeout=timeout.milliseconds;
         const auto reply = account_test::state.programSourceReply.isEmpty()
             ? account_test::encode({{"ok", true},
                 {"requestId", static_cast<qint64>(requestId)},
                 {"artifactStatus", "artifact_match_immutable"},
                 {"executionAuthorized", false}})
             : account_test::state.programSourceReply;
-        cb(logos::AsyncResult<QString>{reply, {}});
+        auto complete=[cb,reply,timeout,latency=account_test::state.programSourceLatency]() mutable {
+            if(latency>timeout.milliseconds)cb(logos::AsyncResult<QString>{QString(),{"timeout"}});
+            else cb(logos::AsyncResult<QString>{reply,{}});
+        };
+        if(account_test::state.deferProgramSource)account_test::state.programSourceCallback=complete;
+        else complete();
     }
 
     template<class Callback>

@@ -721,7 +721,7 @@ public:
     bool foreignTokenRuntimeAvailable() {
         std::lock_guard guard(mutex_);return leaseUsableLocked()&&generic_approval::packagedQuoteHelper().has_value();
     }
-    std::optional<nlohmann::json> verifyForeignTokenReceiveRequest(const std::string& link,const std::string& definition);
+    std::optional<nlohmann::json> verifyForeignTokenReceiveRequest(const std::string& link,const std::string& definition,FieldSessionStatus* status=nullptr);
     ForeignPrivateQuoteReply quoteForeignPrivateToken(const ForeignTokenRequest& request,unsigned buffer,
         const std::function<bool()>& current,const std::function<bool()>& preview);
     ForeignPrivateDispatchReply submitForeignPrivateToken(const token_review::ForeignPrivateIntent& review,const std::string& link,

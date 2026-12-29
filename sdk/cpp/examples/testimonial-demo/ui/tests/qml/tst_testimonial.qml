@@ -171,11 +171,16 @@ Item {
             verify(!findChild(view, "proposeButton").visible)
             // A lost proposal reply: locked until a read-only refresh.
             state("unknown", {ok: false, error: "proposal_outcome_unknown", accounts: [a], selectedAccount: a})
-            fakeBackend.proposalLocked = true
+            verify(!fakeBackend.proposalLocked) // SDK-level Unknown is sufficient
+            verify(visibleAndEnabled("refreshStatusButton"))
+            fakeBackend.proposalLocked = true // UI-level transport loss as well
             verify(findChild(view, "errorText").text.indexOf("reply was lost") > 0)
+            verify(visibleAndEnabled("refreshStatusButton"))
+            compare(findChild(view, "refreshStatusButton").text, "Check original proposal")
+            findChild(view, "refreshStatusButton").clicked()
+            compare(fakeBackend.calls, ["refresh_status"])
+            verify(!findChild(view, "proposeButton").visible)
             verify(visibleAndEnabled("refreshStateButton"))
-            findChild(view, "refreshStateButton").clicked()
-            compare(fakeBackend.calls, ["state"])
             // Even if the stage reads "connected", the lock keeps Propose off.
             state("connected", {accounts: [a], selectedAccount: a})
             findChild(view, "textInput").text = "x"

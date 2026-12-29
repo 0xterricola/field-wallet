@@ -211,7 +211,7 @@ fn checked_token_message(msg:&Message,request:&Value)->Result<Value,&'static str
         request["gasLimit"]!=fee.gas_limit.to_string() || request["maxFee"]!=fee.max_fee.to_string() ||
         msg.nonces.len()!=1 || !msg.nonces.contains_key(&payer) ||
         msg.public_context.authorized_accounts.len()!=1 || !msg.public_context.authorized_accounts.contains(&payer) ||
-        msg.public_context.actors.len()!=1 || msg.public_context.actors.get(&Actor::native_balance(payer))!=Some(&Authority::None) ||
+        msg.public_context.actors.len()!=1 || msg.public_context.actors.get(&Actor::native_balance(payer))!=Some(&Authority::Signer) ||
         !msg.public_context.promotions.is_empty() || !msg.public_context.private_signers.is_empty() ||
         !msg.admission_evidence.is_empty() ||
         msg.execution.public_root.is_some() || msg.execution.proven_fee.is_some() ||
@@ -344,7 +344,7 @@ mod tests {
         let mut msg=Message::default();
         msg.nonces.insert(payer,Nonce(1));
         msg.fee=Some(FeeDeclaration::new(payer,409764,0,5000));
-        msg.public_context=PublicExecutionContext::new([(Actor::native_balance(payer),Authority::None)],[payer]);
+        msg.public_context=PublicExecutionContext::new([(Actor::native_balance(payer),Authority::Signer)],[payer]);
         msg.execution.program_image_claims.push(ProgramImageClaim::Disclosed{account_id:program,image_id:image});
         msg.execution.private_actions.push(PrivateAction{nullifier:nullifier(byte),..Default::default()});
         let terms=json!({"payer":payer_hex,"maxFee":"5000","gasLimit":"409764","receiptNullifierSha256":hash(byte)});
@@ -357,9 +357,11 @@ mod tests {
         assert_eq!(checked_token_message(&a,&terms).unwrap()["receiptNullifierSha256"],hash(1));
         assert_eq!(checked_token_message(&b,&terms_b).unwrap()["receiptNullifierSha256"],hash(2));
         assert!(checked_token_message(&a,&terms_b).is_err());
+        let mut wrong=a.clone();wrong.public_context.actors.insert(Actor::native_balance(AccountId::new([0xdd;32])),Authority::None);
+        assert!(checked_token_message(&wrong,&terms).is_err());
         let mut wrong=a.clone();wrong.fee.as_mut().unwrap().max_fee=5001;
         assert!(checked_token_message(&wrong,&terms).is_err());
-        let mut wrong=a.clone();wrong.public_context.actors.insert(Actor::native_balance(AccountId::new([0xdd;32])),Authority::Signer);
+        let mut wrong=a.clone();wrong.public_context.actors.insert(Actor::native_balance(AccountId::new([0xee;32])),Authority::Signer);
         assert!(checked_token_message(&wrong,&terms).is_err());
         let mut wrong=a.clone();wrong.public_context.promotions.insert(42);
         assert!(checked_token_message(&wrong,&terms).is_err());

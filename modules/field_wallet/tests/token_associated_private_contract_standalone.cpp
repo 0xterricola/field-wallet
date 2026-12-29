@@ -19,6 +19,22 @@ int main()
 #endif
 {
     const std::string owner(64,'1'),def(64,'2'),recipient(64,'3'),amount="01000000000000000000000000000000";
+    // Simulated head advance during the expensive attestation: only an
+    // affirmative full descendant check permits discarding/retrying the
+    // old quote. Same-height fork, rewind, wrong recipient/scope or a
+    // failed descendant check never request an automatic retry.
+    const std::string old_hash(64,'a'),advanced_hash(64,'b');
+    unsigned checked=0;
+    auto descendant=[&]{++checked;return true;};
+    assert(associatedRecipientHeadAdvanced(100,old_hash,101,advanced_hash,true,true,descendant));
+    assert(checked==1);
+    assert(!associatedRecipientHeadAdvanced(100,old_hash,100,advanced_hash,true,true,descendant));
+    assert(!associatedRecipientHeadAdvanced(100,old_hash,99,advanced_hash,true,true,descendant));
+    assert(!associatedRecipientHeadAdvanced(100,old_hash,101,advanced_hash,false,true,descendant));
+    assert(!associatedRecipientHeadAdvanced(100,old_hash,101,advanced_hash,true,false,descendant));
+    assert(checked==1);
+    assert(!associatedRecipientHeadAdvanced(100,old_hash,101,advanced_hash,true,true,[&]{++checked;return false;}));
+    assert(checked==2);
     auto instruction=associatedPrivateInstruction(owner,recipient,def,amount);auto holding=associatedHoldingId(owner,def);assert(instruction&&holding&&instruction->size()==226);
     AssociatedPrivateIntent i;i.route=kAssociatedOwnedPrivateRoute;i.recipient=recipient;i.definition=def;i.amount_le16=amount;i.source_holding=*holding;
     i.source_state_hash=std::string(64,'4');i.definition_state_hash=std::string(64,'5');i.recipient_nonce="4";i.recipient_state_hash=std::string(64,'6');i.catalog_sha256=std::string(64,'7');

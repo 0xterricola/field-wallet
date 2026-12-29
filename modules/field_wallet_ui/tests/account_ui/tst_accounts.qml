@@ -4300,7 +4300,7 @@ Item {
                 tryCompare(fakeBackend,"programVerificationCalls",registryBefore+1)
                 var progress=findChild(view,"programFeeCalculationProgress")
                 tryCompare(progress,"visible",true)
-                compare(findChild(view,"providerApprovalHeader").title,"Calculating fee…")
+                compare(findChild(view,"providerApprovalHeader").title,data.foreign?"Checking recipient…":"Calculating fee…")
                 verify(findChild(view,"providerApprovalDialog").width<=320)
                 verify(findChild(view,"providerApprovalDialog").height<=208)
                 verify(!findChild(view,"providerApprovalViewport").visible)
@@ -4326,6 +4326,18 @@ Item {
                         executionAuthorized:false,publicationBlocker:"recipient_verification_in_progress"})
                     tryCompare(fakeBackend,"programVerificationCalls",registryBefore+2)
                     verify(progress.visible)
+                    fakeBackend.approvalProgramVerificationJson=JSON.stringify({ok:false,requestId:"51",programId:ata,zoneId:zone,
+                        executionAuthorized:false,publicationBlocker:"recipient_verification_in_progress"})
+                    tryCompare(fakeBackend,"programVerificationCalls",registryBefore+3)
+                    verify(progress.visible)
+                    fakeBackend.approvalProgramVerificationJson=JSON.stringify({ok:false,requestId:"51",programId:ata,zoneId:zone,
+                        executionAuthorized:false,publicationBlocker:"source_rpc_unavailable"})
+                    tryCompare(progress,"visible",false)
+                    compare(findChild(view,"walletReviewFeeButton").text,"Retry verification")
+                    verify(!findChild(view,"genericProgramConfirmButton").enabled)
+                    compare(fakeBackend.privateTokenReviewCalls,privateCallsBefore)
+                    findChild(view,"walletReviewFeeButton").clicked()
+                    tryCompare(fakeBackend,"programVerificationCalls",registryBefore+4)
                 } else {
                     fakeBackend.approvalProgramVerificationJson=JSON.stringify({ok:false,requestId:"51",programId:ata,zoneId:zone,executionAuthorized:false})
                     tryCompare(progress,"visible",false)

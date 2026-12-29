@@ -10,6 +10,16 @@ inline constexpr auto kAssociatedPrivateAckPrefix="mutable-ata-private-v1/";
 inline constexpr std::string_view kAssociatedOwnedPrivateProposal="token-associated-to-owned-private-v1/";
 inline constexpr std::string_view kAssociatedForeignPrivateProposal="token-associated-to-foreign-private-v1/";
 
+// A successful recipient verification may be newer than the fee snapshot.
+// Retry only after affirmative continuity validation and exact request scope.
+// This never accepts the stale snapshot; the caller discards it in full.
+template<class Continuity>
+bool associatedRecipientHeadAdvanced(uint64_t old_height,const std::string& old_hash,
+    uint64_t evidence_height,const std::string& evidence_hash,bool exact_recipient,bool current,Continuity&& confirm){
+    return current&&exact_recipient&&old_height>0&&evidence_height>old_height&&
+        isProgramCallId(old_hash)&&isProgramCallId(evidence_hash)&&old_hash!=evidence_hash&&confirm();
+}
+
 struct AssociatedPrivateIntent {
     generic_approval::Review root;
     std::string route,recipient,definition,amount_le16,source_holding,source_state_hash,definition_state_hash,

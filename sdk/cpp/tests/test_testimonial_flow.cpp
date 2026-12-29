@@ -222,6 +222,46 @@ int main()
         check(!second.propose(kZone, "x", "") && indeterminate.proposals == 1,
               "indeterminate never resent");
     }
+    {   // Lost acknowledgement after a rejected request never polls that old ID.
+        FakeClient c;
+        c.connection=ConnectionOutcome{std::string(32,'1'),ConnectionStatus::Approved};
+        TestimonialFlow f(c, []{return std::uint64_t{1766400000000};});
+        const std::string zone(field::testimonial::kTestnetZoneId);
+        f.connect(); f.refreshConnection(); f.selectAccount(kPublic);
+        check(f.propose(zone,"old",""), "first call queued");
+        setStatus(c,TransactionStatus::Rejected);
+        check(f.refreshStatus() && f.stage()==Stage::Rejected, "first call rejected");
+        c.proposal=Error{ErrorKind::UnknownOutcome,"proposal_outcome_unknown"};
+        check(!f.propose(zone,"new","") && f.stage()==Stage::Unknown && f.requestId().empty() &&
+              !f.proposalBound(), "lost ACK clears previous rejected ID");
+        const auto attempts=c.proposals, attaches=c.attachments;
+        check(!f.refreshStatus() && f.stage()==Stage::Unknown && f.requestId().empty(),
+              "absence does not unlock");
+        c.pending=std::optional<std::string>{"21"};
+        check(!f.refreshStatus() && f.stage()==Stage::Unknown && f.requestId().empty(),
+              "old rejected candidate not adopted");
+        c.pending=std::optional<std::string>{"22"};
+        c.status=TransactionOutcome{"22",TransactionStatus::Pending};
+        check(!f.refreshStatus() && f.stage()==Stage::Unknown && c.attachments==attaches,
+              "pending ID alone cannot bind exact intent");
+        c.accounts=std::vector<Account>{{kOtherPublic,AccountKind::Public}};
+        check(!f.refreshStatus() && f.stage()==Stage::Unknown, "changed grant fails closed");
+        c.accounts=std::vector<Account>{{kPublic,AccountKind::Public}};
+        auto record=c.lastIntent.instructionHex;
+        ProgramCallReadback proof{kPublic,std::string(field::testimonial::kProgramId),zone,record,record};
+        auto wrong=proof; wrong.accountId=kOtherPublic;
+        const std::string hash(64,'5');
+        c.status=TransactionOutcome{"22",TransactionStatus::Included,hash,wrong};
+        check(!f.refreshStatus() && f.requestId().empty(), "other account cannot resolve lost ACK");
+        wrong=proof; wrong.instructionHex="02";
+        c.status=TransactionOutcome{"22",TransactionStatus::Included,hash,wrong};
+        check(!f.refreshStatus() && f.requestId().empty(), "different instruction cannot resolve lost ACK");
+        c.status=TransactionOutcome{"22",TransactionStatus::Included,hash,proof};
+        check(f.refreshStatus() && f.stage()==Stage::Published && f.requestId()=="22" &&
+              f.proposalBound(), "exact included readback recovers original publication");
+        check(!f.propose(zone,"again","") && c.proposals==attempts && c.attachments==attaches,
+              "recovery never submits or attaches to unbound request");
+    }
     {   // Refusals and revocation.
         FakeClient client;
         client.connection = ConnectionOutcome{std::string(32, '1'), ConnectionStatus::Approved};

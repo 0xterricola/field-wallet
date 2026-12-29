@@ -39,7 +39,8 @@ pub struct TokenReceiveRecover {zone:[u8;32],program:[u8;32],image:[u8;32],defin
 pub struct TokenReceiveLink {bytes:[u8;LINK_LEN]}
 impl Default for TokenReceiveLink {fn default()->Self{Self{bytes:[0;LINK_LEN]}}}
 fn map_error(e:ReceiveError)->SessionError{
-    match e {ReceiveError::Network|ReceiveError::HeadChanged|ReceiveError::MissingHistory=>SessionError::Network,
+    match e {ReceiveError::Network|ReceiveError::HeadChanged=>SessionError::Network,
+        ReceiveError::HeadAdvanced=>SessionError::HeadAdvanced,ReceiveError::MissingHistory=>SessionError::MissingHistory,
         ReceiveError::HistoryPending=>SessionError::HistoryPending,
         ReceiveError::NoCompatibleHistory=>SessionError::NoCompatibleHistory,
         ReceiveError::NotOwned=>SessionError::AccountNotFound, _=>SessionError::Serialization}

@@ -100,6 +100,7 @@ public:
     const std::vector<std::string>& accounts() const { return accounts_; }
     const std::string& selectedAccount() const { return selected_; }
     const std::string& requestId() const { return request_id_; }
+    bool proposalBound() const { return proposal_bound_; }
     // "none" (no open proposal), "attached", or why Field has not kept the
     // registered IDL yet (its refusal code). Shown to the user; never blocks.
     const std::string& idlStatus() const { return idl_status_; }
@@ -194,12 +195,21 @@ public:
         if (const auto* e = std::get_if<Error>(&queued)) {
             if (e->kind == ErrorKind::UnknownOutcome) {
                 // Field may hold it: lock, and let the user check in Field.
+                // Do not poll the previous rejected request or lose the new
+                // attempted instruction. The pending lookup returns only an
+                // ID, not enough to prove an exact match until readback.
+                request_id_.clear();
+                expected_instruction_ = *instruction;
+                expected_zone_ = zone_id;
+                uncertain_attempt_ = true;
+                proposal_bound_ = false;
                 stage_ = Stage::Unknown;
             }
             return fail(e->code);
         }
         request_id_ = std::get<1>(queued).requestId;
         expected_instruction_=*instruction;expected_zone_=zone_id;
+        proposal_bound_=true;uncertain_attempt_=false;
         stage_ = Stage::AwaitingApproval;
         idl_status_ = "not_attached";
         attachIdl();
@@ -209,6 +219,7 @@ public:
     // Read-only status from Field for the proposal this app made.
     bool refreshStatus()
     {
+        if (uncertain_attempt_) return recoverUncertain();
         if (request_id_.empty() && !recoverPending())
             return false;
         if (request_id_.empty())
@@ -245,6 +256,39 @@ public:
     }
 
 private:
+    bool recoverUncertain()
+    {
+        // Only the current selected public account may be considered. The
+        // wallet also checks caller, grant, zone and wallet scope itself.
+        const auto listed = client_.getAccounts();
+        if (const auto* e = std::get_if<Error>(&listed)) return fail(e->code);
+        bool granted=false;
+        for (const auto& a : std::get<1>(listed))
+            granted |= a.kind==AccountKind::Public && a.accountId==selected_;
+        if (!granted) return fail("account_not_authorized");
+        const auto pending = client_.getPendingProgramCall(kProgramId);
+        if (const auto* e = std::get_if<Error>(&pending)) return fail(e->code);
+        const auto& id = std::get<1>(pending);
+        if (!id) return fail("proposal_recovery_unverified");
+        const auto status = client_.getTransactionStatus(*id);
+        if (const auto* e = std::get_if<Error>(&status)) return fail(e->code);
+        const auto& result=std::get<1>(status);
+        // ID alone, even for an apparently pending call, cannot bind the
+        // lost ACK to its instruction. Never attach, adopt or unlock it.
+        const auto& proof=result.programReadback;
+        if (result.requestId!=*id || result.status!=TransactionStatus::Included ||
+            !proof || proof->programId!=kProgramId || proof->zoneId!=expected_zone_ ||
+            proof->zoneId!=kTestnetZoneId || proof->accountId!=selected_ ||
+            proof->instructionHex!=expected_instruction_ || proof->stateHex!=expected_instruction_ ||
+            !canonicalRecordHex(proof->stateHex))
+            return fail("proposal_recovery_unverified");
+        request_id_=*id;
+        uncertain_attempt_=false;
+        proposal_bound_=true;
+        stage_=Stage::Published;
+        return ok();
+    }
+
     bool recoverPending()
     {
         if (!request_id_.empty())
@@ -296,6 +340,8 @@ private:
     std::string expected_instruction_;
     std::string expected_zone_;
     std::string idl_status_ = "none";
+    bool uncertain_attempt_ = false;
+    bool proposal_bound_ = false;
 };
 
 } // namespace field::testimonial

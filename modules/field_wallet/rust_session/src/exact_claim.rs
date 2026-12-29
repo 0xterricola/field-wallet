@@ -109,8 +109,9 @@ pub(crate) async fn exact_claim<C: WalletSequencerClient>(
     let actors = vec![
         AccountIdentity::PrivateOwned(expected.owned_destination)
             .select_program_actor_state(expected.token_program).without_authorization(),
-        if native {AccountIdentity::Public(expected.payer).balance()}
-            else {AccountIdentity::Public(expected.payer).balance().without_authorization()},
+        // The stock public fee declaration requires the native payer to sign.
+        // Receipt root and recipient token actor remain unauthorized.
+        AccountIdentity::Public(expected.payer).balance(),
     ];
     let delivery = AsyncDelivery { promotions: Promotions { listed_only: true, ..Default::default() }, ..Default::default() };
     let _ = wallet.take_declared_fee();
@@ -133,8 +134,7 @@ pub(crate) async fn exact_claim<C: WalletSequencerClient>(
                     if (unpriced&&fee.payer==expected.payer&&fee.tip==0&&fee.gas_limit>=fee_core::market::PRIVATE_VERIFY_GAS
                         || *fee==reviewed_fee)
                         && *reserve_at_head<=fee.max_fee
-                        && (native && signer_actors.as_slice()==[lee_core::account::Actor::native_balance(expected.payer)]
-                            || !native && signer_actors.is_empty()) => ResultKind::Quote(*report),
+                        && signer_actors.as_slice()==[lee_core::account::Actor::native_balance(expected.payer)] => ResultKind::Quote(*report),
                 _ => ResultKind::Indeterminate,
             }
         }

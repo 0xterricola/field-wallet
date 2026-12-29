@@ -75,8 +75,8 @@ public:
         return session_.submitAssociatedPrivateToken(review,link,approved,current,preview,consume,mutable_ack);
     }
     bool foreignTokenRuntimeAvailable(){return session_.foreignTokenRuntimeAvailable();}
-    std::optional<nlohmann::json> verifyForeignTokenReceiveRequest(const std::string& link,const std::string& definition){
-        return session_.verifyForeignTokenReceiveRequest(link,definition);
+    std::optional<nlohmann::json> verifyForeignTokenReceiveRequest(const std::string& link,const std::string& definition,FieldSessionStatus* status=nullptr){
+        return session_.verifyForeignTokenReceiveRequest(link,definition,status);
     }
     ForeignPrivateQuoteReply quoteForeignPrivateToken(const ForeignTokenRequest& request,unsigned buffer,
         const std::function<bool()>& current,const std::function<bool()>& preview){
