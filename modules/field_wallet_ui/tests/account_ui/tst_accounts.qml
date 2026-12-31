@@ -1227,24 +1227,39 @@ Item {
 
             clickOnboardingAction(button)
 
-            // Cleared synchronously, before the translucent overlay draws.
+            // Cleared synchronously, before the branded loading page draws.
             compare(phrase.text, "")
             compare(password.text, "")
             compare(confirmField.text, "")
             compare(name.text, "restoretest")
 
-            var label = findChild(view, "operationOverlayLabel")
-            compare(label.text, "Restoring wallet: scanning the chain from the start. This can take several minutes. Keep Field open.")
+            var overlay = findChild(view, "dashboardEntryOverlay")
+            var label = findChild(view, "dashboardEntryLabel")
+            var detail = findChild(view, "dashboardEntryDetail")
+            verify(overlay.visible)
+            compare(overlay.opacity, 1)
+            verify(!findChild(view, "operationOverlay").visible)
+            verify(!phrase.enabled && !password.enabled && !button.enabled)
+            compare(label.text, "Restoring wallet…")
+            verify(detail.text.indexOf("Keep Field open") >= 0)
             tryCompare(fakeBackend, "restores", 1)
             verify(fakeBackend.restoreForwarded)
 
             // The async restore keeps walletBusy set after dispatch; the
             // label must not fall back to "Creating wallet…".
             tryCompare(view, "operationPending", false)
-            compare(label.text, "Restoring wallet: scanning the chain from the start. This can take several minutes. Keep Field open.")
+            compare(label.text, "Restoring wallet…")
+            verify(overlay.visible)
+            // An unrelated dashboard deadline cannot dismiss a restore.
+            findChild(view, "dashboardLoadDeadline").triggered()
+            verify(overlay.visible)
+            verify(!findChild(view, "operationOverlay").visible)
 
             fakeBackend.walletBusy = false
             compare(view.walletBusyLabel, "")
+            verify(!view.restorePresentation)
+            verify(!view.restorePresentationRequested)
+            verify(!overlay.visible)
 
             view.importMode = ""
             name.text = ""

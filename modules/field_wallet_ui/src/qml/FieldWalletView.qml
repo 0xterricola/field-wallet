@@ -1732,6 +1732,11 @@ Rectangle {
     // Second line of the progress overlay for the running operation.
     property string walletBusyDetail: ""
     property string operationLabel: ""
+    // Restoration reuses the branded dashboard entrance, but its lifetime
+    // follows the actual asynchronous operation, never the dashboard deadline.
+    property bool restorePresentationRequested: false
+    readonly property bool restorePresentation: restorePresentationRequested
+        && (operationPending || !!(backend && backend.walletBusy))
 
     readonly property string walletState:
         (backend && backend.walletState) ? backend.walletState : "loading"
@@ -2241,7 +2246,7 @@ Rectangle {
             backend.refreshExecutionAvailability()
     }
 
-    function runOperation(label, action, detail) {
+    function runOperation(label, action, detail, brandedRestore) {
         if (operationPending || backgroundSyncBusy || pendingDashboardSubmission)
             return
 
@@ -2250,6 +2255,7 @@ Rectangle {
         operationLabel = label
         walletBusyLabel = label
         walletBusyDetail = detail || ""
+        restorePresentationRequested = brandedRestore === true
         operationPending = true
         operationTimer.action = action
         operationTimer.restart()
@@ -2271,6 +2277,8 @@ Rectangle {
 
             root.operationPending = false
             root.operationLabel = ""
+            if (!root.backend || !root.backend.walletBusy)
+                root.restorePresentationRequested = false
         }
     }
 
@@ -2281,6 +2289,7 @@ Rectangle {
             if (root.backend && !root.backend.walletBusy && !root.operationPending) {
                 root.walletBusyLabel = ""
                 root.walletBusyDetail = ""
+                root.restorePresentationRequested = false
             }
         }
     }
@@ -4545,7 +4554,7 @@ Rectangle {
     ScrollView {
         id: walletScroll
         objectName: "walletScroll"
-        enabled: !root.dashboardEntryHolding && !root.pendingDashboardSubmission
+        enabled: !root.restorePresentation && !root.dashboardEntryHolding && !root.pendingDashboardSubmission
 
         visible:
             root.recoveryPhrase.length === 0
@@ -6432,9 +6441,9 @@ Rectangle {
     Rectangle {
         objectName: "dashboardEntryOverlay"
         anchors.fill: parent
-        z: 19
-        visible: root.dashboardEntryHolding
-        opacity: root.dashboardEntryOpacity
+        z: root.restorePresentation ? 101 : 19
+        visible: root.restorePresentation || root.dashboardEntryHolding
+        opacity: root.restorePresentation ? 1 : root.dashboardEntryOpacity
         color: root.color
         Image {
             anchors.fill: parent
@@ -6451,22 +6460,28 @@ Rectangle {
             anchors.bottom: parent.bottom
             anchors.bottomMargin: 54
             spacing: 10
-            FieldBusyIndicator { anchors.horizontalCenter: parent.horizontalCenter; width: 30; height: 30; running: root.dashboardEntryHolding }
+            FieldBusyIndicator { anchors.horizontalCenter: parent.horizontalCenter; width: 30; height: 30; running: root.restorePresentation || root.dashboardEntryHolding }
             Text {
                 anchors.horizontalCenter: parent.horizontalCenter
                 objectName: "dashboardEntryLabel"
-                text: root.privateScanInFlight ? "Synchronizing private account…" : root.dashboardTargetAccount.length ? "Loading account…" : "Loading wallet…"
+                text: root.restorePresentation ? "Restoring wallet…" : root.privateScanInFlight ? "Synchronizing private account…" : root.dashboardTargetAccount.length ? "Loading account…" : "Loading wallet…"
                 color: root.primary
                 font.pixelSize: 13
             }
             Text {
+                objectName: "dashboardEntryDetail"
                 anchors.horizontalCenter: parent.horizontalCenter
-                text: "Fetching balances and activity."
+                width: Math.min(520, Math.max(0, root.width - 48))
+                horizontalAlignment: Text.AlignHCenter
+                wrapMode: Text.WordWrap
+                text: root.restorePresentation
+                    ? "Scanning the chain from the start. This can take several minutes. Keep Field open."
+                    : "Fetching balances and activity."
                 color: root.secondary
                 font.pixelSize: 11
             }
         }
-        MouseArea { anchors.fill: parent; hoverEnabled: true }
+        MouseArea { anchors.fill: parent; hoverEnabled: true; acceptedButtons: Qt.AllButtons; preventStealing: true }
     }
 
     Rectangle {
@@ -6476,6 +6491,7 @@ Rectangle {
                 || root.walletState !== "open")
             && root.walletState !== "recovery_pending"
             && !root.showKeycardDetails
+        enabled: !root.restorePresentation
 
         anchors.fill: parent
         color: root.color
@@ -8474,9 +8490,8 @@ Rectangle {
                         text: "Restore wallet"
                         enabled: root.walletMutationAllowed && canImport
                         onClicked: {
-                            // Copy, then clear the secret fields before the
-                            // overlay draws: the overlay is translucent and a
-                            // restore can run for a long time.
+                            // Copy, then clear the secret fields before any
+                            // loading surface draws. Restore can take time.
                             const walletName = seedWalletNameField.text
                             const phrase = seedPhraseField.text
                             const password = seedPasswordField.text
@@ -8495,7 +8510,7 @@ Rectangle {
                                     root.backend.restoreNamedWallet(
                                         walletName, phrase, password, sequencer)
                                 },
-                                "Restoring " + walletName + " from its recovery phrase.")
+                                "Restoring " + walletName + " from its recovery phrase.", true)
                         }
                     }
 
@@ -16130,7 +16145,7 @@ Rectangle {
     Rectangle {
         id: operationOverlay
         objectName: "operationOverlay"
-        visible: !(root.dashboardEntryHolding && root.dashboardTargetAccount.length)
+        visible: !root.restorePresentation && !(root.dashboardEntryHolding && root.dashboardTargetAccount.length)
             && (root.operationPending
                 || (root.backend && root.backend.walletBusy)
                 || (root.backend && root.backend.accountBusy && !root.privateScanInFlight
