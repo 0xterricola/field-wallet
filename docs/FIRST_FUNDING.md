@@ -1,13 +1,12 @@
 # First funding on the official LEZ testnet
 
-Field Wallet 0.2.0 uses LEZ v0.4.1 (revision `347821138182b9daf09b5a8472ef003d959f51b2`)
-with official `lez_core` 0.8.1. Check the
+[Field Wallet](GETTING_STARTED.md) 0.2.0 uses LEZ v0.4.1. Check the
 [official Testnet endpoints](https://docs.logos.co/get-started/testnet-endpoints):
 the sequencer is `https://testnet.lez.logos.co` and the current LEZ channel is
 `0404040404040404040404040404040404040404040404040404040404040404`.
 
-Use disposable testnet funds only. Do not buy tokens or use real assets. No working public
-faucet for v0.4.1 is documented by Logos; the
+Use disposable testnet funds only. Do not buy tokens or use real assets. This guide assumes no public
+faucet for v0.4.1; the
 [official program tutorial](https://docs.logos.co/lez/programs/write-and-deploy-lez-program-with-spel)
 directs users to the wallet funding instructions. Older faucet apps target different versions
 and are not a supported funding route for this release.
@@ -40,7 +39,7 @@ and are not a supported funding route for this release.
    (one TestToken is 1,000,000,000 base units). The sender's available balance must cover
    the amount and approved fee maximum. This command **signs and submits**, so run it only
    if the sender approves. Do not use any automatic retry or `--allow-revert`.
-   Field cannot carry initial-key evidence for a new foreign account through stock Core 0.8.1.
+   Field cannot send the first credit to another wallet's new public account.
    The official CLI can. Do not substitute an ordinary send to the new address alone.
 4. The sender keeps the transaction hash. If confirmation times out, check the recipient
    balance and transaction status rather than repeat the send. Refresh in Field and check
@@ -109,9 +108,7 @@ can take hours). Do not deposit again simply because the balance has not changed
 ## If neither funding option is available
 
 A new wallet can be created and inspected without funds. Leave on-chain sends untested until
-a supported source is available. Developers can try the
-[Field disposable local-chain demo](CLI_DEVNET_DEMO.md); its funded fixtures are not the public
-testnet and do not count as public testnet adoption.
+a supported source is available.
 
 ## Source and verification scope
 

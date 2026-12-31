@@ -1,214 +1,156 @@
-# Field Wallet: Getting Started and Quests
+# Field Wallet 0.2.0 on the LEZ testnet
 
-**Release draft: do not distribute yet.** These steps match the LP-0021 landing build:
-Field's adapter over unchanged official LEZ v0.4.1 (`3478211`, the revision pinned by
-official `lez_core` 0.8.1 `6f12c25`). Field does not depend on a catalog `lez_core`
-module; the adapter owns its own wallet session. The catalog URL, configured signer and feedback destination are known. Do not install
-an unpublished candidate from the catalog: the four final packages, checksums and fresh
-installation must still be verified.
+Use Field Wallet in Logos Basecamp to manage accounts and review transactions.
+Testimonial is a separate, optional app. You can explore Field without funds.
+Use a disposable testnet wallet and test funds only.
 
-Prefer step-by-step help from your own AI? [Copy the AI setup prompt](AI_GUIDE.md).
+[First funding](FIRST_FUNDING.md) · [Fee review](NATIVE_SEND_FEE_REVIEW.md) ·
+[Private payments](PRIVATE_RECEIVE.md) · [Tokens](TOKENS.md) ·
+[Connected apps](#connected-apps) · [Testimonial](#publish-a-testimonial) ·
+[Troubleshooting](#troubleshooting)
 
-**Field Wallet** is where you manage accounts and approve requests. **Testimonial** is a separate
-example app that asks Field to review a post.
+## Install Field Wallet
 
-## What you need
+1. Follow the [Basecamp installation guide](https://docs.logos.co/basecamp/install-logos-basecamp)
+   and verify the download. The published packages cover Apple silicon Macs
+   and x86-64 Linux.
+2. In Basecamp, open **Settings → Package Repositories**. Under **Add a repository**,
+   paste `https://terricola.wei.limo/logos-catalog.json` and choose **Add**.
+   If you already have the same Terricola repository, choose **Refresh**.
+   Add the catalog only once, even if you have another URL for it.
+3. Open **Package Manager** and find **Field Wallet** from **Terricola**.
+   Select the app (`field_wallet_ui`) and review the installation, including
+   its core (`field_wallet`). Both should be 0.2.0. No separate `lez_core`
+   installation is required.
+4. Before trusting the publisher or installing, compare the fingerprint on
+   each package with **`4E01 A993 CC37 B601`**. The catalog calls the key
+   **Field Wallet Release**. Basecamp may show `publisher-5711884f54b90166`.
+   Stop if the fingerprint differs or you cannot verify it. A matching name
+   alone is insufficient.
+5. Install the app and its core, then open **Field Wallet** from the sidebar.
 
-- **Logos Basecamp on Apple silicon macOS or Linux x86_64.** Earlier ordinary macOS packages passed live walkthrough steps; both platform variants and clean catalog installation must be verified before advertising the release. Linux release installation is not yet validated.
-- **Logos Basecamp.**
-- **A new, disposable testnet wallet.** Use only testnet funds.
+**Already installed?** Refreshing the catalog updates the list of packages.
+Check installed versions separately. Review any offered update and its signer
+before applying it. A local build can have the same version as a published
+package. If the origin is unclear, stop and verify it before replacing anything.
+Keep your backup and profile intact. A routine package update requires no
+wallet migration.
 
-Never share your wallet password, recovery words or private keys, including with support or an AI.
-Anything published on chain is public.
+## Create or open a wallet
 
-## Quest 1 · Get Basecamp running
+Field keeps an encrypted wallet locally. The password unlocks it on this
+device. Anyone with the recovery phrase can recover the wallet. Keep the words
+offline and in order. Never give passwords, recovery words, private keys or
+wallet files to an app, support agent or AI assistant.
 
-1. Install Basecamp by following the
-   [official Logos Basecamp installation guide](https://docs.logos.co/basecamp/install-logos-basecamp).
-   Verify the download as that guide describes.
-2. Open Basecamp. **Done when** you can open the **Package Manager**.
+- **New wallet** — Choose **Separate Field wallet** on the setup screen. If you
+  already see a list of wallets, start with **+ Create wallet**. Name it,
+  set and confirm a unique password, then choose **Create wallet**. Record the
+  words privately. Choose **I've written it down**, enter the requested words
+  and select **Confirm backup** before funding.
+- **Existing Field wallet** — Select it, enter the password and choose
+  **Open wallet**. Restart Basecamp to switch wallets.
+- **Lost local copy** — Use **Recover from recovery phrase** inside Field,
+  set a new password and choose **Restore wallet**. Field creates a separate
+  wallet and scans for accounts. Check identities and balances after sync.
+  Keep your original backup. Do not assume local history or grants will return.
+- **Existing encrypted LEZ files** — Stop before creating a wallet and read
+  the [offline migration guide](FIELD_WALLET_MIGRATION.md). Avoid running
+  two active copies of the same wallet.
 
-## Quest 2 · Install Field Wallet
+If prompted, choose **Review zone**. Verify the intended testnet before
+selecting **Bind wallet to this zone**. Stop on an unexpected network.
 
-1. In the Package Manager, you do not need to install a `lez_core` module for Field:
-   Field's adapter owns its own wallet session and declares no `lez_core` dependency.
-2. Add Field's catalog: [Terricola catalog URL](https://raw.githubusercontent.com/0xterricola/terricola-modules/main/logos-repo.json).
-3. When Basecamp asks, trust **Field Wallet Release** only if its DID matches
-   `did:jwk:eyJjcnYiOiJFZDI1NTE5Iiwia3R5IjoiT0tQIiwieCI6Ilg5aV9PT0JZN1F0X0RDVzlpUlhnMzRkM2pfQ1ZOR3A3QzZpSWZFOGlFcFkifQ` (configured release identity; verify against the published catalog). Stop if the signer or the DID differs.
-4. Install **Field Wallet**. It brings `field_wallet` (core) and `field_wallet_ui` (view). If
-   Basecamp does not load them, load **Field Wallet Core** under **Settings > Module Inspector**
-   and **Field Wallet** under **Settings > Apps Inspector**.
-5. **Done when** **Field Wallet** opens from the sidebar.
+## Receive your first TestToken
 
-## Quest 3 · Create a wallet and a public account
+1. From the account menu choose **Add public account**.
+2. Select that account and open **Receive → Copy address**. A new account may
+   show **Unable to verify** until its first deposit. Check connectivity and
+   the zone before assuming the account is new.
+3. For a first deposit, follow [First funding](FIRST_FUNDING.md). A compatible
+   funded sender may also need **Copy initial public key**. Share only those
+   public values with the sender. Field cannot make a first credit to another
+   wallet's new public account.
+4. Refresh the balance. Look for **Ready** and the expected amount. Leave
+   enough TestToken for network fees.
 
-1. In Field Wallet, choose **Create wallet**. Pick **Separate Field wallet**, enter a **Wallet name**,
-   a **Wallet password** and **Confirm password**.
-2. Write the recovery phrase down offline, then use **Confirm backup**. Leave any existing wallet
-   untouched.
-3. If Field asks, use **Review zone**, then **Bind wallet to verified zone**. Field signs and sends
-   only on the reviewed testnet zone.
-4. Use **Add public account**. Field labels an account **Ready** only after LEZ Core shows it on
-   the verified zone. A new account shows **Unable to verify** until its first credit arrives.
-   This is expected, not an error.
-5. Open **Receive**. **Copy account address** copies the public address. Field also shows a
-   verified initial public key (**Copy verified initial public key**) only when it has verified
-   that key for this account and zone. This key is not your address, not a private key and not
-   a recovery key; only some compatible tools can use it for first-time funding. Share it only
-   if the funding instructions ask for it.
-6. Follow [First funding on the official testnet](FIRST_FUNDING.md). There is no verified
-   public faucet for this testnet release. The shortest route is a transfer from an already
-   funded testnet sender using the official LEZ v0.4.1 CLI and your verified initial public key;
-   you can also mine testnet notes on Logos Blockchain and bridge them. Field on Core 0.8.1
-   cannot initiate that foreign first credit itself.
-7. Refresh the account. **Done when** the actual testnet credit is reflected in the balance
-   and Field shows **Ready**. If you cannot get funding, you can still explore the wallet
-   without funds; stop before any send. A locally funded developer demo is not public testnet
-   acceptance.
+## Send a small payment
 
-## Quest 4 · Send a small testnet amount
+Select the funded account. Choose **Send → Public → Another wallet** and
+paste an existing public recipient's address. Public transfers are visible
+on chain. Verify the full address and amount, then choose **Continue**.
 
-Public recipients must already exist on chain. Shielding to an owned private account or
-using another wallet's complete receive keys follows the privacy routes below.
+Choose **Check fee** if needed. Review the source, destination, amount and
+[fee terms](NATIVE_SEND_FEE_REVIEW.md). **Confirm** authorizes the transfer.
+Check **Activity** and ask the recipient to verify their balance.
 
-1. Open **Send**. Choose **Public** or **Private** for the recipient, then **My account** (pick one
-   of your accounts from the list) or **Another wallet** (paste a public address, or, for Private,
-   the recipient's two public receive keys). The dialog names the route it will use, such as
-   **Public send**, **Shield**, **Private transfer**, **Private payment** or **Deshield**, and never switches it
-   silently. Enter a small amount, then choose **Continue**.
-2. Choose **Check fee** if a review has not already started. Nothing is signed, proved or sent
-   during fee review. Public-funded routes default to a 10% buffer; you may change the whole
-   percentage (including 0 or 25). Public Send also accepts an optional exact maximum that
-   must cover the verified network reserve. Check the quoted network fee, approved maximum,
-   maximum debit and available balance; a 10% buffer may not cover a full next-block increase.
-   Private-funded routes have a read-only reserve, not an enforceable maximum. See
-   [Native Send fee review](NATIVE_SEND_FEE_REVIEW.md).
-3. Check the recipient, amount and fee terms, then choose the confirm button, which names the
-   route (for example **Confirm public send**). If the fresh network reserve exceeds a public maximum, or a private reserve changes before
-   submission, review again. Changing the amount, recipient or fee terms invalidates review.
-4. Check that the recipient's balance actually changes. If the outcome is unknown, use
-   **Check status** on the request in Activity. Do not send again.
+For your own accounts choose **My account**. For private payments, read
+[Private receive](PRIVATE_RECEIVE.md) before sending. For a different asset,
+start in [Assets](TOKENS.md).
 
-Other routes use the same review-then-confirm flow: **Shield** (public to your own private
-account), **Private transfer** (between your own private accounts), **Private payment** (to
-another wallet's private account) and **Deshield** (private to a public account). A
-private sender's fee is a reviewed **reserve**, not a maximum: LEZ re-prices it at submission and
-may refund surplus privately; the final charge can differ and refunds are not guaranteed. For a payment to another wallet's private account, Activity says
-the recipient's wallet must still receive it; Field never shows that as received.
+## Connected apps
 
-**Activity** shows the selected account's requests; **Show all accounts** lists the whole
-wallet. The signed UI displays **Gas used**, **Estimated gas** and **Gas limit** as
-separate values: Estimated gas and Gas limit belong to review, while Gas used comes from
-a verified execution receipt through Field's adapter when available. Inclusion alone does
-not prove execution success or the actual gas; final manual gas/UI acceptance is pending. For a request with a transaction hash, **Copy hash** copies it, and on the official
-testnet **Copy explorer link** copies its explorer address to paste into a browser (Basecamp may
-not open links itself). A hash in a block is not proof the transfer took effect.
+Open the wallet menu and choose **Connected apps → Review request**. Check
+which app is asking and read **Requested permissions**. Choose an account
+and select **Approve** only for access you intend to grant, or **Reject**.
+Private account access requires separate consent. A connection can disclose
+the selected address and, if granted, its balance. Each transaction still
+requires your approval.
 
-**Private balances:** Assets shows when the private state was last synced successfully. Field
-syncs in the background when a private account is selected and the wallet is idle. Opening
-Send, Receive, or another foreground dialog pauses new background batches. If one is already
-running, Field shows a waiting message until it finishes. **Refresh assets** requests a sync
-when the wallet is ready. If it says
-**Sync failed** or **out of date**, the balance may be wrong; Field refuses private sends until the
-private state is current.
+If controls are hidden, turn off Privacy Mode in a private setting.
+Select the requested account and open **Requests**. For native transfers,
+**Review in Send** opens the payment for review. Check token and program
+requests in their own review screens. Reject unexpected requests.
 
-**Save for later** keeps a reviewed request in **Drafts**. **Requests** on the dashboard shows app proposals for the selected account, with a wallet-wide notification for other accounts. Switch to the named account and open Requests there to review. **Cancel request** closes a draft durably; it is never sent afterwards.
+To revoke access, open **Connected apps**, select the app and choose
+**Disconnect application → Confirm disconnect**. This revokes its grants
+for all accounts in the current wallet and zone. Public records remain visible.
 
-### Fungible tokens in the same wallet
+## Publish a testimonial
 
-Select an account using the dropdown in the balance card at the top of the
-dashboard. Under **Assets**, choose **+ Add token**, paste the definition address,
-and choose **Inspect**. An existing initialized holding can be tracked locally
-at no fee. A new holding requires an explicit reviewed initialization transaction.
-For a public owner, associated holdings allow separate token definitions in the
-same account. Existing direct holdings remain accessible. For private assets,
-each private account can permanently initialize one token definition; create a
-separate private account for a different private token. Use **Send** to transfer
-and **Receive** for the actual holding address or private token receive request.
-See [Fungible tokens](TOKENS.md) for fees, verification and receiving restrictions.
-All seven transfer journeys passed in ordinary testnet packages at signed checkpoints, including both foreign-private transfers and exact Inbox claims. See the [acceptance matrix](RELEASE_CAPABILITIES.md#fungible-token-acceptance-official-testnet-ordinary-basecamp). For a foreign private token recipient, use the token-specific Receive request, not only the native payment receive keys. The recipient reviews its exact token Inbox claim separately.
+**One public, permanent testimonial per account.** Posting costs TestToken.
+Omit personal details and secrets. You can stop before confirming.
 
-## Quest 5 · Connect the Testimonial app and publish a post
+1. In **Package Manager**, install **Testimonial** (`testimonial_ui` and
+   `testimonial`, both 0.2.0) from the same catalog. Check the
+   [publisher fingerprint](#install-field-wallet) again. Open Testimonial
+   separately and choose **Connect Field Wallet**.
+2. In Field, follow [Connected apps](#connected-apps). Expect permission to
+   read the account address and propose public program calls. Choose a funded
+   public account you used with Field. Reject unexpected permissions.
+3. In Testimonial, choose **Check connection** and select **Account you used**.
+   Use **Refresh accounts** if needed. Write your own experience in
+   **Your testimonial** (up to 512 UTF-8 bytes). The optional username is
+   public too (up to 64 bytes).
+4. Choose **Review in Field Wallet**. This creates a proposal. If asked,
+   choose **Verify review details**. Wait for **Ready for wallet review**.
+5. In Field, select the same account and open **Requests**. Check Testimonial,
+   the program and registry checks, decoded text, username, submission ID,
+   timestamp and exact call. Use **Review fee** if needed. Check the fee
+   estimate, maximum and total debit. Read any upgrade warning and accept
+   the risk only if you understand it.
+   If anything is uncertain, **Reject**.
+   **Confirm and send** authorizes publication.
+6. In Testimonial, choose **Refresh status**. **Included** means the app still
+   needs to verify the public record. Look for **Thanks for your testimonial!**
+   and check the displayed record. If the outcome is unknown, check Field's
+   Activity before doing anything else. Never repeat an uncertain submission.
 
-The Testimonial app (`0.2.0`) targets the Testimonial V2 program, deployed and registered on the
-LEZ testnet (registry entry revision 2). After catalog publication, install Testimonial from the same verified Terricola catalog. Local acceptance files are only for the unpublished candidate.
-Publishing does not use the standalone official Core 0.8.1 generic interface, which drops
-actor authorization; Field reviews the exact call and executes it through its adapter over
-the unchanged official LEZ 0.4.1 WalletCore APIs. Live publication has passed in guarded acceptance and ordinary packages on 2026-12-29. Treat this quest as release-candidate instructions, not a published-release claim.
+To change accounts, disconnect Testimonial in Field and check the connection
+again in Testimonial.
 
-1. After the catalog is published and verified, install **Testimonial** through
-   the same Package Manager catalog and verify the Field Wallet Release signer.
-   This loads the `testimonial` Core and `testimonial_ui` view. During
-   pre-release local acceptance only, install the verified ordinary
-   `testimonial.lgx` and then `testimonial_ui.lgx` from the maintainer's
-   exact four-package candidate. Local installation is not catalog publication.
-2. In **Testimonial**, choose **Connect**.
-3. In Field Wallet, open the wallet menu, choose **Connected apps**, then **Review request** for the app, and check
-   **Requested permissions**:
-   - `account.identity.read`
-   - `public_program.propose`
+## Troubleshooting
 
-   Then **Choose an account**. Only public accounts can be connected. Choose **Approve**, or
-   **Reject**.
-4. Back in Testimonial, choose **Check connection**, then pick the **Account** that Field
-   authorized.
-5. Write a short, honest note that names Field Wallet. **Username (optional)** is public if you set
-   it. Choose **Propose to Field Wallet**. The app attaches the submission identifier itself; do
-   not type it in. "Proposed" means the request is waiting for review, not that it was published.
-   The app also hands Field the program's registered IDL so Field can decode the request; the
-   app shows whether Field accepted it.
-6. In Field Wallet, open **Requests** and review:
-   - the requesting app and the selected account;
-   - the exact instruction bytes, and the fields Field decoded from them with the registered IDL
-     (submission ID, timestamp, text, username);
-   - the registry check: the program is registered (revision 2), fresh (it runs the image its
-     entry claims), and its IDL hash matches. Registry freshness and a matching IDL do not by
-     themselves prove a source rebuild or publisher identity; Field labels those separately;
-   - the fee review: estimated fee, the enforceable maximum fee and the maximum total debit
-     beside the approval action. Nothing is signed or sent during fee review.
+| Symptom | What to do |
+| --- | --- |
+| App missing | Refresh **Settings → Package Repositories**. Check that Terricola is enabled and reachable, your platform is supported and both app and core are installed. |
+| Pending request missing | Check **Connected apps** for connection requests, **Requests** for app proposals and **Drafts** for saved transactions. Select the correct wallet and account. |
+| Balance looks stale | Refresh the account and wait for sync. **Activity → All accounts** shows recorded activity across this wallet. Incoming funds can change a balance without a local Activity entry. |
+| Fee changed | Review again. If you already confirmed, check the outcome first. |
+| Unknown outcome | Use **Activity → Check status** or **Refresh receipt status** in Inbox. Do not resend, reclaim or submit a second proposal. |
 
-   Approve only if the app, account, text and fee terms are exactly what you intend; otherwise
-   **Reject**. Approval submits once through Field's adapter path. If the outcome is unknown,
-   check the request status in Activity and do not propose or approve it again.
-7. In Testimonial, **Refresh status** reads the request's state. Published is shown only after
-   Field verifies the exact on-chain record for this request; inclusion alone is not proof of
-   publication. If a reply was lost, Testimonial locks **Propose** until a refresh shows what
-   Field holds. It never resends.
+For help, [report an issue](https://github.com/0xterricola/field-wallet/issues)
+with your platform, versions, step and redacted error. Omit wallet identifiers,
+logs containing private data and screenshots of sensitive screens.
 
-To remove the app's access, open the wallet menu, choose **Connected apps**, then
-**Disconnect application** and **Confirm disconnect**.
-
-## Quest 6 · Report what happened (optional)
-
-Report feedback at [GitHub Issues](https://github.com/0xterricola/field-wallet/issues):
-- your macOS, Basecamp and Field versions;
-- the quest you reached;
-- what worked or got stuck.
-
-Don't post wallet files, screenshots that show secrets, or canned endorsements.
-
-## Receiving a private payment
-
-See [Private Receive](PRIVATE_RECEIVE.md) for the flow, the 2026-12-25 ordinary-package
-official-testnet acceptance evidence and the remaining receipt-identity constraint.
-A private payment is not spendable until claimed and synchronized.
-
-## Not available on official Core 0.8.1
-
-Each of these is closed in Field, which says why. Details:
-[OFFICIAL_CORE_BLOCKERS.md](OFFICIAL_CORE_BLOCKERS.md).
-
-| Feature | Why it is unavailable |
-|---|---|
-| Publishing through the standalone Core 0.8.1 generic interface | Core 0.8.1 drops the signer's authorization on generic public transactions (`c4a403de` not included). Field's reviewed adapter path is used instead; ordinary-package Testimonial publication passed on 2026-12-29. |
-| Foreign-private fungible token delivery outside the exact canonical testnet program | This scoped candidate requires token-specific receive requests and explicit initialization-link and mutable async risk disclosures. See [Tokens](TOKENS.md). |
-| A first credit to a new external account | The initial-key send (LEZ PR #1199) is not exposed by the Core module. |
-| Full remote account transaction discovery | Field shows its known local requests and verified receipts. A balance can reflect a remote incoming credit without a corresponding locally recorded Activity row. |
-
-## Builder quest · Make something of your own
-
-Read the [Field Provider SDK](../sdk/cpp/README.md) and the
-[Testimonial example](../sdk/cpp/examples/testimonial-demo/README.md). Build a useful Basecamp UI
-module of your own in a public repository, using only the SDK calls listed there, and publish it
-through a Basecamp catalog. See the
-[LP-0021 adoption rules](https://github.com/logos-co/lambda-prize/blob/master/prizes/LP-0021.md#adoption).
+Prefer guided help? Use the [AI setup prompt](AI_GUIDE.md).

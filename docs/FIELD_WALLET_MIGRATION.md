@@ -1,5 +1,10 @@
 # Moving an existing encrypted LEZ wallet into Field
 
+Use this procedure only to move existing encrypted LEZ wallet files into
+Field. For a normal update, a new wallet or recovery from words, follow
+[Getting started](GETTING_STARTED.md#create-or-open-a-wallet). The migration
+script requires a matching source checkout and runs outside Basecamp.
+
 The Field-owned adapter does not open another application's vault in place. It
 holds an official LEZ 0.4.1 wallet handle exclusively within Field's own
 profile storage. The same legacy vault may not remain writable in two places.
@@ -23,8 +28,8 @@ active wallet concurrently.
        --field-instance "$FIELD_INSTANCE"
    ```
 
-   It selects `module_data/lez_core/<legacy-instance>/wallet` and moves it as
-   a whole into `module_data/field_wallet/<field-instance>/wallet`, including
+   The plan shows the proposed move from `module_data/lez_core/<legacy-instance>/wallet`
+   to `module_data/field_wallet/<field-instance>/wallet`, including
    all default/named vaults and nullifier caches. It refuses noncanonical,
    unsafe or incomplete files, a nonempty destination, another filesystem,
    unencrypted storage, or unresolved recovery/quarantine. **Do not point it

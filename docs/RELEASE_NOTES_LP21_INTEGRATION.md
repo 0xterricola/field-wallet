@@ -1,8 +1,14 @@
-# Release notes: LP-0021 integration (unreleased)
+# Field Wallet 0.2.0 release notes
 
-Field Wallet 0.2.0 is prepared, not yet published. Built on Field's single Rust WalletCore session over unchanged official LEZ 3478211 (pinned by
-official `lez_core` 0.8.1 `6f12c25`); no catalog `lez_core` dependency. The signed integration branch
-still requires final package/GUI acceptance and the catalog release process.
+Published December 30, 2026 through the [Terricola catalog](RELEASE_CATALOG.md).
+All four v0.2.0 packages are signed and contain macOS ARM64 and Linux AMD64
+variants. The release uses Field's single Rust WalletCore session over
+unchanged official LEZ `3478211` (pinned by official Core 0.8.1 `6f12c25`),
+without a separate catalog `lez_core` dependency. The exact released source
+is [9d05c31](https://github.com/0xterricola/field-wallet/tree/9d05c3139cb1731c495afa55bf9bd60a797c811a).
+Official standalone Linux CI passed. Published-package installation and
+runtime qualification, licensing questions and LP-0021 adoption remain
+separate from publication.
 
 ## New
 
@@ -54,12 +60,11 @@ still requires final package/GUI acceptance and the catalog release process.
   use the network quote plus a configurable buffer (10% default); private
   fees remain reserves, not enforceable maximums. Generic program quotes
   remain unavailable on stock Core. See [fee review](NATIVE_SEND_FEE_REVIEW.md).
-- Ordinary-package evidence covers initialization, link preparation and all seven transfer journeys; final frozen-package and catalog qualification remain separate; see the [canonical matrix](RELEASE_CAPABILITIES.md#fungible-token-acceptance-official-testnet-ordinary-basecamp). First credit to an unadmitted
+- Ordinary-package evidence covers initialization, link preparation and all seven transfer journeys; published-package runtime qualification remains separate; see the [canonical matrix](RELEASE_CAPABILITIES.md#fungible-token-acceptance-official-testnet-ordinary-basecamp). First credit to an unadmitted
   external account through Field and resumable restore need upstream changes
   (`docs/OFFICIAL_CORE_BLOCKERS.md`). Verified execution receipts and actual
   receipt gas are adapter-supported when available, with Gas used, Estimated
-  gas and Gas limit displayed separately in the signed UI; fresh Testimonial receipt and fee reconciliation passed; final gas-display smoke remains separate. Catalog
-  publication, licensing clearance and adoption evidence remain open.
+  gas and Gas limit displayed separately in the signed UI; fresh Testimonial receipt and fee reconciliation passed; final gas-display smoke remains separate. Licensing clearance and adoption evidence remain open.
 
 ## Correction
 
@@ -73,7 +78,7 @@ All seven native routes passed through the Field CLI on the hardened
 disposable loopback chain (DEV MODE, proofs skipped). Public Send charged
 exactly the reviewed 4,432 base units, below the 4,876 cap. Final CLI parser
 hardening passed focused tests. [Run record](validation/2026-12-23-native-send-loopback.md).
-The final ordinary Basecamp packages and GUI flow still require acceptance.
+This is historical disposable-chain evidence, not proof-enabled acceptance of the published binaries.
 
 ## Post-integration cleanup
 

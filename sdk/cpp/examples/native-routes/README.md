@@ -27,22 +27,26 @@ Transport transport(logosModules);            // your module's authenticated con
 field::provider::Client<Transport> client(transport);
 field::native_routes::NativeRoutesFlow flow(client, zoneId /* the wallet's verified zone */);
 
-flow.connect();                               // the user approves in Connected apps
+if (!flow.connect()) return;                               // the user approves in Connected apps
 // ... later, on a timer or a button, never on the UI thread:
-flow.refresh();
-flow.requestPrivateAccess();                  // only if the app needs a private account
-flow.refresh();
+if (!flow.refresh() || flow.stage() != field::native_routes::Stage::Connected) return;
+// On an explicit request for private access
+if (!flow.requestPrivateAccess()) return;
+// On a later refresh after the user reviews the private request
+if (!flow.refresh() || flow.stage() != field::native_routes::Stage::Connected ||
+    flow.privateAccounts().empty()) return;
+const auto privateAccount = flow.privateAccounts().front();
+// On a separate user action with an existing recipient
 
 auto id = flow.propose(field::provider::TransferRoute::PrivateToPublic,
                        privateAccount, recipientPublicAccount, std::nullopt, "1000");
 // The user opens Field -> Requests -> Review in Send, reviews the fee, approves.
-auto state = flow.refreshStatus(*id);
+if (id) { auto state = flow.refreshStatus(*id); /* check state before display */ }
 ```
 
 - **Foreign private routes:** set the recipient to `""` and pass
   `field::provider::RecipientKeys{nullifierPublicKey, viewingPublicKey}`.
-  These are the two lines the recipient's wallet shares (`wallet account
-  show-keys`). They are public keys only, and the SDK checks them locally.
+  See [key formats](../../README.md#native-routes). They are public keys only, and the SDK checks them locally.
 - **Unclear reply:** a missing or ambiguous reply locks the flow (`locked()`).
   Never resend; recover from Field's Requests instead.
 

@@ -377,6 +377,9 @@ interoperability plan are in [BASECAMP_ECOSYSTEM.md](BASECAMP_ECOSYSTEM.md).
 
 ### P1.3 Catalog distribution — accepted for experimental Preview 1
 
+> Historical preview evidence, not current installation instructions. Use the
+> [v0.2.0 catalog](RELEASE_CATALOG.md) for ordinary Field and Testimonial installation.
+
 Accepted on 2026-12-06 with explicit maintainer authorization.
 
 - Release: [Field Wallet Basecamp Preview 1](https://github.com/0xterricola/field-wallet/releases/tag/field-wallet-basecamp-preview-1).

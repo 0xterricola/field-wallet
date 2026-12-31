@@ -26,30 +26,23 @@ field::provider::LogosTransport<LogosModules, logos::CallError> transport(module
 field::provider::Client client(transport);
 field::balance_reader::BalanceReaderFlow flow(client);
 
-flow.connect();              // pending: Field shows the request in Connected apps
-// ... the user opens Field → Connected apps → Review request:
-//     Field lists "Read this account's address" and "Read this account's balance".
-//     The user chooses one public account and approves (or rejects).
-flow.refreshConnection();    // read-only; Connected once approved
-flow.readBalance(flow.accounts().front());
+// On Connect, once per user action
+if (!flow.connect()) return;  // display flow.lastError() locally
+
+// In a later refresh callback on the same flow
+if (!flow.refreshConnection() ||
+    flow.stage() != field::balance_reader::Stage::Connected ||
+    flow.accounts().empty()) return;
+if (!flow.readBalance(flow.accounts().front())) return;
+// Render flow.balance() as an exact base-unit string.
 ```
 
-Declare `field_wallet` as a dependency in your module's `metadata.json`.
-Link `Field::Provider` (CMake) and `nlohmann_json` 3.11 or newer.
+A successful refresh can still be pending. Refresh only while awaiting
+approval. Hide stale data on errors and check `lastError()` before offering
+a new connection. The flow resets on a denied balance read or an empty
+public account list. It cannot detect disconnection until you query Field.
 
-## What Field enforces
-
-- **Scopes:** identity is required. Balance reads, transfer proposals and
-  public program proposals are optional and independent. The
-  SDK refuses other sets locally (`unsupported_connection_scopes`); Field
-  refuses them with `invalid_capability`.
-- **Accounts:** the grant covers one wallet-owned, software-signed public
-  account. Private and Keycard accounts can't be chosen.
-- **Binding:** the grant is bound to your module's caller identity, the wallet,
-  the account and the verified zone. If the user switches any of these,
-  `getBalance` answers `permission_denied`.
-- **Revocation:** the user can disconnect your app under **Connected apps**
-  (all scopes at once). The flow then resets, and a new connection needs a new
-  approval.
-- **What this app cannot do:** a Testimonial proposal from it is refused
-  (`permission_denied`), and it can't sign or execute anything.
+See [SDK setup](../../README.md#setup) for module dependencies and
+[connection scopes](../../../../docs/PROVIDER.md#connection-scopes) for
+permission changes. This header is a worked example. Add your own
+[Basecamp UI](../../../../docs/AI_GUIDE.md#build-an-independent-app) to ship an app.

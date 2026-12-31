@@ -1,80 +1,51 @@
-# FURPS self-assessment (LP-0021 integration branch)
+# Field Wallet 0.2.0 FURPS self-assessment
 
-Self-assessment by the submitter (0xterricola), updated 2026-12-28. It is not
-an acceptance claim. "Mock" means automated tests against recorded stand-ins;
-"live" means proof-enabled execution on the official testnet or in ordinary
-Basecamp packages, as stated. Disposable DEV MODE runs (proofs skipped) are
-not live proof. Canonical status: [RELEASE_CAPABILITIES.md](RELEASE_CAPABILITIES.md).
+Read alongside the [release and adoption evidence](LP-0021_ALIGNMENT.md). **Live** means earlier ordinary Basecamp use on [canonical testnet 0.4](https://testnet.lez.logos.co). **Standalone** runs a local sequencer with proofs skipped. **Mock** uses a recording service. **Source** identifies implemented behavior. None establishes clean installation of the published packages.
 
 ## Functionality
 
-- Wallets, recovery, multiple public and private accounts, verified zone
-  binding: implemented; earlier releases validated live on testnet v0.4.
-- Native transfers on every route official Core 0.8.1 supports, in one Send
-  design with named routes: implemented and tested; all seven routes passed
-  on a real disposable LEZ chain (DEV MODE, proofs skipped). See
-  [run record](validation/2026-12-23-native-send-loopback.md).
-- Provider SDK: least-privilege scopes, separate private-account approval,
-  proposals on all seven native routes and program calls, four worked
-  examples. Mock-tested; no third-party app yet.
-- Tokens: typed reviewed initialization and all seven public/private transfer
-  journeys, token-specific receipt and readiness verification; all seven ordinary-package live journeys passed at signed checkpoints, including both exact foreign-private claims. Final frozen-package acceptance remains separate. [Evidence matrix](RELEASE_CAPABILITIES.md#fungible-token-acceptance-official-testnet-ordinary-basecamp).
-- Testimonial: connect, account choice, review and publication through
-  Field's adapter over unchanged official LEZ 0.4.1 (the standalone Core
-  0.8.1 generic interface drops actor authorization and is not used); live
-  publication passed in guarded acceptance and fresh ordinary packages on 2026-12-29, including verified app readback. Submission identifier embedded and checked; registry
-  entry revision 2.
-- Private Receive: ordinary packages passed official-testnet acceptance
-  2026-12-25 for both foreign-private routes, with the recorded
-  earlier receipt-identity limitation; current exact-message fungible-token claim passed live; exact-message native retest remains pending.
-- Not available: first credit to unadmitted external accounts
-  through Field, generic execution through the standalone Core interface.
+| LP-0021 outcome | Evidence and limits |
+| --- | --- |
+| Own, send and receive native assets across public and private accounts | [Sending](RELEASE_CAPABILITIES.md#sending) covers seven routes in standalone CI. Earlier live shielding and [private receipt](PRIVATE_RECEIVE.md) cover part of the flow. Retest exact native claims. External public destinations require prior admission. |
+| Own and transfer fungible tokens from both account types | [Seven live journeys](RELEASE_CAPABILITIES.md#fungible-token-acceptance-official-testnet-ordinary-basecamp) include both external private sends and exact claims across earlier builds. See [holdings and initialization](TOKENS.md). |
+| Create, manage and switch multiple public and private accounts | [Wallet lifecycle](RELEASE_CAPABILITIES.md#wallet-lifecycle) and [account state](RELEASE_CAPABILITIES.md#accounts-and-balances) have earlier live evidence. Check switching and GUI restore on released bytes. |
+| Documented SDK for access, state, balances and proposals | [C++ SDK](../sdk/cpp/README.md) and [provider contract](PROVIDER.md) cover scoped grants, native proposals and restricted public calls. [Native example](../sdk/cpp/examples/native-routes/README.md) uses mock tests. |
+| Select account and approve before signing or submission | [App route tests](../modules/field_wallet/tests/test_app_native_routes.cpp) exercise adoption into Send. Users select the connection account and review requests in that account. Apps cannot directly execute transfers. Verify the bound account and rejection path for each transaction prompt. |
+| On-chain Testimonial mini-app | [SDK application](../sdk/cpp/examples/testimonial-demo/README.md), [standard program](../programs/testimonial-v2/field_testimonial_v2.rs) and [record format](../programs/testimonial-v2/protocol.rs) implement custom text, optional username and submission ID. Earlier live publication and readback at block 34289 demonstrate the reference flow. |
+| End-to-end canonical zone | [Recorded acceptance](RELEASE_CAPABILITIES.md) covers selected flows on official LEZ 0.4.1. Full published-package coverage remains open. |
 
 ## Usability
 
-- One Send dialog: two independent choices (Public/Private, My
-  account/Another wallet), a filtered account picker, explicit route names,
-  confirm buttons that name the route, and messages when a choice can't work
-  ("This is one of your accounts. Choose My account.").
-- Send, Receive and Requests share the dark styling; Requests lists saved and
-  app requests in one place.
-- Fees: unsigned Check fee with the user-controlled public-funded buffer
-  (10% default), or a read-only private reserve, never a private maximum.
-  Public Send calculates an exact network reserve for two admitted accounts
-  from pinned LEZ wire-size vectors; ambiguous state refuses safely.
-  [Fee review](NATIVE_SEND_FEE_REVIEW.md).
-- Compact review UI is in signed checkpoints; final manual acceptance
-  is pending and it is not claimed complete.
-- Gaps: no Basecamp user study; final screenshots/video for this revision
-  are release-only updates.
+| LP-0021 outcome | Evidence and limits |
+| --- | --- |
+| Other modules and dApps can request access, balances, transfers and contract interactions | [Provider](PROVIDER.md) supports native proposals and simulated, registered, immutable single-public-actor calls. Generic private and multi-actor execution are unavailable. |
+| Loadable Basecamp GUI and local build | [Build script](../scripts/release/build-packages.sh), [setup](GETTING_STARTED.md) and [catalog evidence](LP-0021_ALIGNMENT.md#publishing). Verify fresh launch on both targets. |
+| Requester, account, asset, amount and destination | [Approval UI](../modules/field_wallet_ui/src/qml/FieldWalletView.qml) and [Send flow](PROVIDER.md) expose request and payment terms. Check readability under ordinary use, including pending and failed requests. |
+| Human-readable contract effects including allowances | **Partial.** [Typed reviews](../modules/field_wallet_ui/src/qml/FieldWalletView.qml#L16320-L16472) describe specific token operations. Generic calls warn of possible unlimited rights. Actual program-specific movements, recipients and grants cannot reliably be inferred from inputs. This leaves a functional gap for opaque calls. |
+| Program source status | [Registry evidence](../modules/field_wallet/src/program_registry_evidence.h) and [prompt](../modules/field_wallet_ui/src/qml/FieldWalletView.qml#L16550-L16580) separate source status from author claims. Check the reviewed image and unverified cases. A fresh IDL alone proves no rebuild. [LP-0023](https://github.com/logos-co/lambda-prize/blob/master/prizes/LP-0023.md) is a reference for suitable registries. |
+| Non-expert UX | Earlier compact reviews passed. Evaluators still need to judge navigation, previews, pending states and recovery in ordinary use. |
+| Estimated and used gas when available | [Activity](RELEASE_CAPABILITIES.md#activity-and-status) distinguishes estimate, limit and receipt usage. Verify both displays on published packages. A matching fee alone cannot establish gas display. |
 
 ## Reliability
 
-- One dispatch per request; unknown outcomes never resent; equivalent
-  unresolved requests block a duplicate; durable cancellation and
-  revocation; restart reconciliation; app authority rechecked just before
-  submission.
-- Private state synchronized before private preparation, approval and
-  balance reads; stale private balances are reported as such.
-- Gaps: no network-drop test with sending enabled on this revision.
+| LP-0021 outcome | Evidence and limits |
+| --- | --- |
+| State survives restart and network loss | [Recovery tests](../modules/field_wallet/tests/test_recovery_backup.cpp) and [receipt reconciliation](RECEIPT_RECONCILIATION.md) cover local recovery and uncertain outcomes. Verify key/account continuity after an interrupted send and restart without replay. |
+| Explicit per-account approval for signing, submission and private balance disclosure | [Permission tests](../modules/field_wallet/tests/test_provider_permissions.cpp) and [provider scopes](PROVIDER.md) separate private access from transaction consent. Confirm denial, wrong-account refusal and revoked access. [Host trust limits](BASECAMP_SECURITY.md) apply to native modules. |
+| No mandatory third-party services or unconsented disclosure | [Privacy design](../README.md#security-and-privacy) excludes analytics and price feeds. Diagnostics default off. Verify normal operation with only the configured sequencer and node reachable and check outbound traffic for addresses, balances and transaction contents. A full traffic audit is unrecorded. Any optional service must be disclosed and disableable without degradation. Analytics and sensitive sharing require explicit opt-in. |
+| Remote persistence | No remote backup documented. If needed, use Logos Storage and encrypt before upload. The local upstream nullifier cache remains plaintext. |
 
 ## Performance
 
-- No benchmarks are claimed. The new restore scan size of 10 blocks passed the
-  pinned LEZ CLI read-only testnet test; Field GUI restore still needs acceptance.
-  Adaptive/resumable restore needs a Core API.
+Responsiveness is judged in use. No release timings or resource benchmarks are claimed. [Restore](RELEASE_CAPABILITIES.md#wallet-lifecycle) uses ten-block batches. Check interaction during restore, private sync, fee calculation and receipt polling. Recording elapsed time and resource use would help explain bottlenecks. The prize specifies no numerical threshold.
 
 ## Supportability
 
-- Pins: unchanged official LEZ 3478211 (pinned by official `lez_core` 0.8.1
-  `6f12c25`) via Field's adapter, which owns its own session; Field does not
-  depend on a catalog `lez_core` module. No forks.
-- Receipts/gas: adapter supports verified execution receipts and actual
-  receipt gas when available; signed UI displays Gas used, Estimated gas and
-  Gas limit separately. Fresh Testimonial receipt and fee reconciliation passed; final gas-display smoke remains separate.
-- Tests: Core unit suites, backend, QML, SDK (12 suites), CLI, Python
-  harness tests; automatic Linux all-routes CI job.
-- Docs: README, Getting started, CLI, SDK examples, provider, tokens,
-  capabilities, Core blockers, evaluator demo, release rebind.
-- Gaps: Linux release installation and actual cross-platform use are not yet validated. Wider platform support is recommended, not a separate Windows/Android build gate; licensing clearance, catalog publication and LP-0021
-  adoption evidence are open gates.
+| LP-0021 outcome | Evidence and limits |
+| --- | --- |
+| Deployment and test on 0.4 | Earlier live Testimonial deployment, readback and transfer evidence above. Repeat clean installation checks using the [walkthrough](EVALUATOR_DEMO.md). |
+| logos-module-builder | [Field](../modules/field_wallet/flake.nix) and [Testimonial](../sdk/cpp/examples/testimonial-demo/flake.nix) call `mkLogosModule`. [Field UI](../modules/field_wallet_ui/flake.nix) and [Testimonial UI](../sdk/cpp/examples/testimonial-demo/ui/flake.nix) use the builder’s [QML helper](https://github.com/logos-co/logos-module-builder/blob/5f74cdb3cecacde054c68d72fcc0d2cfe2195900/lib/mkLogosQmlModule.nix). |
+| Platform coverage | Linux amd64 and macOS arm64 published. Real use of both is mandatory for adoption. Wider platform support including Windows and Android is recommended. |
+| Real standalone E2E and green default branch | [Workflow](../.github/workflows/field-linux-all-routes-e2e.yml) and [successful main run](https://github.com/0xterricola/field-wallet/actions/runs/52636684998) at the frozen commit cover native R1–R7 on Linux. This was the only Actions run returned for that revision. Recheck the submission head. |
+| README setup, accounts and steps for CLI and Basecamp | [README](../README.md) points to [CLI](CLI.md) and [Basecamp](GETTING_STARTED.md). The documentation refresh includes current installation, account and payment steps and a CLI quickstart in README, with the detailed manuals linked. The CLI remains a development tool with documented limitations. |
+| SDK worked example | [Testimonial walkthrough](../sdk/cpp/examples/testimonial-demo/README.md) and [integration record](TESTIMONIAL_APP_ORIGIN_INTEGRATION.md) cover connect, choice, review and transaction. Independent adoption remains unproven. |

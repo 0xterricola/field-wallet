@@ -7,8 +7,7 @@ registry author. The observed name expiry is 2027-12-23 23:33:05 UTC.
 Reconfirm the name and owner at each release; testnet state can change.
 
 Each catalog module declares `"author": "lns:terricola"` in its source metadata.
-This is a claim, not proof. The existing catalog release signing identity remains
-unchanged. LNS verification adds a separate named-publisher check. Follow
+This is a claim, not proof. The dedicated v0.2.0 catalog release signing identity is distinct from the LNS name and earlier preview signing keys; its public fingerprint is `4E01 A993 CC37 B601`. LNS verification adds a separate named-publisher check. Follow
 [the pinned registry app specification](https://github.com/jefdiesel/lez-program-registry/blob/v0.2.1/docs/APPS.md).
 
 ## Program provenance
@@ -28,12 +27,12 @@ checks. No new source verification is implied by identity registration.
 
 ## Package attestation sequence
 
-After source acceptance, the official catalog workflow produces and reviews the
-reproducible module set, and the release operator signs it offline. Use exactly
-the signed LGX files that will be published, not a local acceptance build.
-Confirm that all four manifests name `lns:terricola`, and that the official
-catalog URL is
-`https://raw.githubusercontent.com/0xterricola/terricola-modules/main/logos-repo.json`.
+The current catalog workflow signs each complete two-platform package in a protected publish job. All four v0.2.0 packages are already published. Use exactly those signed LGX files, not a local acceptance build. This section is a separate attestation procedure, not evidence that each package currently has a verified LNS record.
+Confirm that all four manifests name `lns:terricola`, and compare the exact catalog reference used for any existing attestation.
+The current user-facing descriptor is
+`https://terricola.wei.limo/logos-catalog.json`; the direct GitHub descriptor
+remains available. Do not silently change the bound catalog reference or
+repeat existing confirmed records.
 
 Run the pinned read-only package recorder (no wallet access or upload needed):
 

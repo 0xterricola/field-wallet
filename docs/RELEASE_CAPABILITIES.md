@@ -1,13 +1,13 @@
-# Field Wallet 0.2.0: capability matrix (release candidate)
+# Field Wallet 0.2.0 capability matrix
 
-Target: LEZ testnet v0.4 (official `lez_core` 0.8.1 at `6f12c25`, LEZ v0.4.1
-at `3478211`). Earlier ordinary-package acceptance: macOS arm64. Linux amd64 catalog package and clean installation remain unverified.
-First Basecamp release, not yet published. Earlier preview and security
-history is kept in [Release history](RELEASE_HISTORY.md). Testnet only.
+[Published packages and source](LP-0021_ALIGNMENT.md#publishing) cover macOS arm64 and Linux amd64. The [standalone Linux run](https://github.com/0xterricola/field-wallet/actions/runs/52636684998) passed at the frozen revision. Clean installation and launch on both platforms remain open.
+
+Target LEZ testnet v0.4 with official `lez_core` 0.8.1 at `6f12c25` and LEZ v0.4.1 at `3478211`. Earlier ordinary-package acceptance used macOS arm64.
+Earlier history is kept in [Release history](RELEASE_HISTORY.md). Testnet only.
 Evidence for the revised native Send path: [December 23 disposable-chain
 run](validation/2026-12-23-native-send-loopback.md), DEV MODE, proofs skipped
 (not live proof). Private Receive and ordinary-package Testimonial live
-acceptance evidence are recorded in the canonical status below.
+acceptance evidence are recorded in the earlier acceptance below.
 
 Status key:
 - **Validated**: exercised live against testnet in the native app.
@@ -17,11 +17,11 @@ Status key:
 - **Disabled**: deliberately closed.
 - **Unsupported**: not available.
 
-## Canonical status (2026-12-29 checkpoint; unreleased)
+## Earlier acceptance on 2026-12-29
 
-The signed macOS integration checkpoint `cc9a7e3` passed package checks, 211 backend, 247 QML and 26 CLI tests. These are build/test results, distinct from live acceptance. All seven fungible journeys passed across signed ordinary-package checkpoints, and the fresh Testimonial publication passed on this signed checkpoint. Final frozen-package smoke, exact-message native retest and catalog/CI qualification remain separate.
+The signed macOS integration checkpoint `cc9a7e3` passed package checks, 211 backend, 247 QML and 26 CLI tests. These are build/test results, distinct from live acceptance. All seven fungible journeys passed across signed ordinary-package checkpoints, and the fresh Testimonial publication passed on this signed checkpoint. Published-package smoke and exact-message native retest remain separate.
 
-This matrix is the single status record for the release candidate. Other
+This matrix is the single status record for earlier acceptance. Other
 documents summarize it; where they differ, this section and the linked
 evidence records govern.
 
@@ -62,7 +62,7 @@ evidence records govern.
   recipient token Inbox claims passed. No final-release
   acceptance is claimed from a previous build, a submitted hash alone, or a
   DEV MODE fixture. See the dated matrix below.
-- **Still open.** Final ordinary-package acceptance, latest integrated CI,
+- **Still open.** Published-package acceptance,
   rights and notice clearance, Linux/macOS catalog installation, and
   LP-0021 adoption evidence remain separate gates. Earlier ordinary native
   shield and both native foreign-private recipient claims were exercised;
@@ -74,7 +74,7 @@ The following is a redacted maintainer acceptance summary from the December
 27–29 walkthrough. It records observed balances/receipts without publishing
 wallet identifiers, receive requests, account links or transaction hashes.
 Exact local evidence is retained for maintainer review. These are earlier
-signed checkpoints, not results from the eventual frozen release tree.
+signed checkpoints, not results from the published packages.
 
 | Journey | Evidence | Status |
 | --- | --- | --- |
@@ -91,16 +91,14 @@ associated initialization for two token definitions (including a verified zero
 holding), private-funded initialization, and fresh private receive-link
 initialization paid by an owned public account (successful receipt,
 synchronized zero holding and request export) were observed. This does
-not establish that both public associated definitions have funded balances,
+not establish that both public associated definitions have funded balances, or
 that every supported holding combination was individually exercised on
 testnet. Both foreign-private token transfers and exact claims have live evidence.
 A prepared/unsigned draft is not a submitted payment.
 
 **Remaining release acceptance:** all seven fungible transfer journeys have
 live functional evidence at signed integration checkpoints. Do not repeat a
-successful payment merely to recreate the evidence. Confirm the final ordinary
-package/source identity and catalog/CI qualification; inspect the existing
-records for the release smoke test. For each uncertain outcome check the
+successful payment merely to recreate the evidence. Compare installed packages with the published hashes. For each uncertain outcome check the
 original request; never recreate, cancel or resend unless the wallet proves it
 remained unsigned. A receipt is not independent consensus finality.
 
@@ -203,7 +201,7 @@ subsequent restart passed the inspector checks.
 That transaction remains submitted, not confirmed on-chain. Execution
 success, actual charged fee and settlement are not established.
 
-**Later evidence:** ordinary-package Testimonial publication and compact review now passed (canonical status above). Final gas-display smoke and signed catalog installation remain separate.
+**Later evidence:** ordinary-package Testimonial publication and compact review now passed (earlier acceptance above). Final gas-display smoke and signed catalog installation remain separate.
 Historical evidence above used earlier/forked pins and must not be read as
 current adapter evidence; Field's adapter owns its own wallet session and
 does not share a `lez_core` session.
@@ -242,7 +240,7 @@ does not share a `lez_core` session.
 | Private-payment inbox (receive another wallet's private payment) | Earlier native live pass (2026-12-25); current exact token claim live pass, native retest pending | Field's Rust session on unchanged pinned LEZ WalletCore lists native pending credits, exports validated public receive-key pairs, reviews a public-funded claim, records one durable attempt per reviewed publication commitment and position, scoped to wallet and zone, and checks positive sequencer evidence and synchronization before reporting applied. No arbitrary program messages, private fee payer, silent claims, secret exports or app receipt API. Upstream Core #101 remains separate. Both foreign-private routes applied on the official testnet in ordinary packages and were claimed independently; live duplicate submission was not attempted. The historical FFI position-only limitation and current exact-message path are distinguished in [Private Receive](PRIVATE_RECEIVE.md). |
 | Send design | Implemented | One Send: Public/Private and My account/Another wallet chosen independently; the route (Public send, Shield, Private payment, Deshield, …) is named in the title, review and confirm button and never changes silently; owned recipients come from a filtered picker; Drafts opens saved wallet requests; Requests shows app proposals for the selected account, with a wallet-wide notification and explicit switch to the named account for other proposals; durable cancellation. Backend and QML tested; no live screenshots. |
 | Wallet CLI | Present | `field-wallet-cli` (`docs/CLI.md`): inspection and approval-gated sends on every supported native route (unsigned native fee review; public-funded user cap and private-funded read-only reserve with `--accept-max-charge` / `--accept-reserve`; foreign private by `--to-keys`). No receive, token or program transactions. |
-| Basecamp runtime integration and catalog installation | Final acceptance pending | Latest integrated macOS LGX set built and verified unsigned; exact candidate GUI/SDK acceptance and fresh catalog installation still pending. |
+| Basecamp runtime integration and catalog installation | Final acceptance pending | Signed releases published for both targets. Verify installation and GUI/SDK operation on each. |
 | Provider and approval execution | Disabled | Execution eligibility refuses provider-originated requests; app transfers run only as adopted wallet Sends (above). |
 
 ## Privacy and diagnostics
@@ -255,18 +253,7 @@ does not share a `lez_core` session.
 
 ## Release acceptance gates
 
-1. The supported seven software native routes are enabled with explicit
-   approval, unsigned review and route capability gates; no blocked feature
-   is opened merely by publishing.
-2. Final ordinary packages, Basecamp GUI (including manual acceptance of the
-   signed compact review UI) and SDK review, restore and privacy controls
-   checked in a safe profile. Guarded/monitored acceptance runs are
-   historical evidence only and do not substitute for this step.
-3. Complete token journeys 6 and 7 and the ordinary SDK/Testimonial lifecycle, including exact receipt, gas and balance checks. Re-verify the zone pin; do not infer public-testnet execution from DEV MODE evidence.
-4. Freeze signed source revision and tree, all four metadata versions, clean default-branch CI (real standalone sequencer E2E), current README/CLI/SDK documentation and evaluator demo. Review precise catalog artifacts, notices, signing identity and publisher
-   attestations; publish only via the documented catalog workflow. Catalog
-   publication, licensing clearance and LP-0021 adoption evidence remain
-   open gates until each is separately evidenced.
+Use the [evaluator walkthrough](EVALUATOR_DEMO.md) for installation, normal unlock, account switching, restore, recipient claims, compact approvals, SDK lifecycle and receipt gas. Review [prize evidence](LP-0021_ALIGNMENT.md) separately for adoption and eligibility.
 
 ### Redistribution inventory gate (unresolved)
 
@@ -280,7 +267,7 @@ standalone license file. Testimonial's local builder extension and deployed
 artifact-specific dependency notices, artwork/input provenance, legacy code
 provenance, Qt and the CLI closure require final inventory review. Earlier
 darwin-arm64 archives carried matching license and notice members, but those
-were older signed builds. Before publication, inventory the exact frozen
+were older signed builds. Inventory the exact frozen
 four-module macOS and Linux dependency closures, confirm matching source
 license and notice members, and resolve remaining rights questions. A
 successful build, a source match, or embedded notices alone does not

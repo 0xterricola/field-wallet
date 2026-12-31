@@ -19,12 +19,10 @@ the LEZ Program Registry:
 See [the deployment receipt](../../../../programs/testimonial-v2/deployments/lez-testnet/RECEIPT.json)
 for the deploy transaction, the registry readback and what is still unverified.
 
-**Publishing does not use the standalone official LEZ Core 0.8.1 generic interface**: that
-interface does not preserve the signer's actor authorization (`c4a403de` is not in 0.8.1).
-Field reviews the exact call and, after explicit user approval, executes it through its
-adapter over the unchanged official LEZ 0.4.1 ABI. Live publication through this path passed
-in guarded acceptance; final manual acceptance of the ordinary user packages, including the
-signed compact review UI, is pending.
+Use [SDK setup](../../README.md#setup) for version pins and the
+[provider contract](../../../../docs/PROVIDER.md#wallet-review) for execution rules.
+Install the published pair through [Getting started](../../../../docs/GETTING_STARTED.md).
+Publication of packages and publication of a user’s note are separate operations.
 
 ## Flow
 
@@ -40,8 +38,8 @@ signed compact review UI, is pending.
 5. The app attaches the program's registered IDL (`src/testimonial_idl.hpp`) with
    `provider_attach_program_idl`. Field reads the program's registry entry and keeps the bytes only
    if the entry is fresh and they hash to its IDL reference. `idlStatus` reports `attached`, or why
-   not (for example `registry_not_fresh`); a refusal never touches the proposal, and the next
-   `refresh_status()` tries again.
+   not (for example `registry_not_fresh`); a later
+   `refresh_status()` can retry attachment while the request awaits review.
 6. In Field, **Requests** shows the app, the account, the exact bytes, the fields decoded with the
    registered IDL (submission ID, timestamp, text, username), the registry check (revision 2,
    fresh entry, IDL hash match — separately labelled from any source-rebuild or publisher
@@ -49,10 +47,12 @@ signed compact review UI, is pending.
    approval, with Estimated gas and Gas limit shown separately from any later Gas used.
    The user approves or rejects; approval submits once through Field's adapter path.
    A verified execution receipt, when available, provides actual receipt gas (Gas used);
-   fresh ordinary-package Testimonial receipt and fee reconciliation passed; final gas-display smoke remains separate.
+   the fee estimate alone cannot establish actual gas.
 7. `refresh_status()` reads the request's state; it never resends. Published is reported only
-   after Field verifies the exact on-chain record for this request; inclusion alone is not
-   proof of publication, and an unknown outcome must not be reproposed. After an app restart, reconnect
+   when the [flow](src/testimonial_flow.hpp) receives `Included` with `programReadback`,
+   decodes the record, checks the program, zone and authorized account, and compares
+   state to instruction bytes and any saved intent. Even `Succeeded` alone leaves the
+   flow at `Submitted`. Never repropose an unknown outcome. After an app restart, reconnect
    to recover the pending request (`provider_get_my_pending_program_call`); the IDL is attached
    again. A temporary `operation_in_progress` refusal keeps the same request. An unclear proposal
    reply is an unknown outcome: the app never proposes it again.

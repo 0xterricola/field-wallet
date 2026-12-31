@@ -684,7 +684,9 @@ Status (2026-12-05):
     resolved through the focused test and offline preference replay
     following `5c22028`.
   - Full evidence and limitations: [RELEASE_SIGNING.md](RELEASE_SIGNING.md).
-  - Catalog discovery, dependency resolution and publication remain pending.
+  - At that December 6 checkpoint, catalog discovery, dependency resolution
+    and publication were pending. See [v0.2.0 catalog](RELEASE_CATALOG.md) for
+    the current release and remaining acceptance evidence.
 
 ### Deferred upstream (not Field's to fix; track and disclose)
 

@@ -8,13 +8,15 @@
 </h1>
 
 <p align="center">
-  A self-custodial wallet and application provider for Logos Execution Zones.
+  Private by design. A self-custodial wallet and application provider for Logos Execution Zones.
 </p>
 
 <p align="center">
-  <a href="docs/GETTING_STARTED.md">Getting started</a>
+  <a href="docs/GETTING_STARTED.md">Install &amp; use</a>
   ·
   <a href="sdk/cpp/README.md">Developer SDK</a>
+  ·
+  <a href="docs/AI_GUIDE.md">AI guide</a>
   ·
   <a href="docs/ARCHITECTURE.md">Architecture</a>
   ·
@@ -31,9 +33,39 @@ Field builds on the official Logos Execution Zone (LEZ) wallet stack. It
 focuses on the experience of using LEZ and building applications for it,
 rather than introducing a separate execution or cryptography layer.
 
-> **Release status:** Field Wallet 0.2.0 targets the official LEZ v0.4 testnet.
-> The release candidate is undergoing final CI and catalog qualification.
-> Use testnet funds and a dedicated testnet recovery phrase only.
+> **Available now — v0.2.0 (December 30, 2026).** Signed Basecamp packages for
+> macOS (Apple silicon) and Linux (x86-64), targeting official Logos LEZ
+> testnet 0.4. Use testnet funds and a separate testnet recovery phrase.
+> [Release notes](docs/RELEASE_NOTES_LP21_INTEGRATION.md) ·
+> [Release evidence and limitations](docs/RELEASE_CAPABILITIES.md).
+
+## Install
+
+1. [Install Logos Basecamp](https://docs.logos.co/basecamp/install-logos-basecamp)
+   and open Settings → Package Repositories.
+2. Add the Terricola catalog URL below.
+3. Open Package Manager and install Field Wallet. Check the package signature
+   against the catalog's expected signer before trusting it.
+4. Open Field Wallet and follow the [getting-started guide](docs/GETTING_STARTED.md).
+
+```text
+https://terricola.wei.limo/logos-catalog.json
+```
+
+**Expected release signer fingerprint:** `4E01 A993 CC37 B601`.
+The catalog descriptor resolves through [Wei Name Service (WNS)](https://github.com/z0r0z/wei-names) and IPFS; the rolling index and
+signed package downloads are hosted on GitHub. A direct GitHub descriptor is
+also available in the [catalog repository](https://github.com/0xterricola/terricola-modules).
+Add only one descriptor for this catalog.
+
+| Application | Signed packages |
+| --- | --- |
+| Field Wallet | [Core 0.2.0](https://github.com/0xterricola/terricola-modules/releases/tag/field_wallet-v0.2.0) · [UI 0.2.0](https://github.com/0xterricola/terricola-modules/releases/tag/field_wallet_ui-v0.2.0) |
+| Testimonial | [Core 0.2.0](https://github.com/0xterricola/terricola-modules/releases/tag/testimonial-v0.2.0) · [UI 0.2.0](https://github.com/0xterricola/terricola-modules/releases/tag/testimonial_ui-v0.2.0) |
+
+Basecamp resolves module dependencies. Field does not require a separate
+catalog `lez_core` installation. Testimonial is a separate app that uses
+Field's provider SDK, not a feature embedded inside the wallet.
 
 ## Wallet
 
@@ -57,21 +89,36 @@ For detailed usage and current protocol limits, see
 [Getting started](docs/GETTING_STARTED.md),
 [Fungible tokens](docs/TOKENS.md), and [Private Receive](docs/PRIVATE_RECEIVE.md).
 
-## Getting started
+## Use Field Wallet
 
-Field is designed to run inside [Logos Basecamp](https://docs.logos.co/basecamp/install-logos-basecamp),
-with no separate wallet service or browser extension.
+Open Field, create a separate testnet wallet and confirm the offline backup.
+Use the account menu to add and switch public or private accounts. Review and
+bind the verified testnet zone; use [first funding](docs/FIRST_FUNDING.md)
+before spending. From a funded account, choose Send, select the destination
+type, enter the exact recipient and amount, check the fee and explicitly
+confirm. To receive, use the selected account's Receive flow; private incoming
+payments may need a separate Inbox claim. Review Activity for status, and
+never resend an uncertain transaction. The [user manual](docs/GETTING_STARTED.md)
+covers the complete GUI steps.
 
-Once the catalog release is published and verified:
+### Command-line development
 
-1. Install Logos Basecamp and open its Package Manager.
-2. Add the Terricola catalog and verify the Field Wallet release signer.
-3. Install Field Wallet and create or restore a dedicated testnet wallet.
-4. Choose an account, fund it using testnet assets, and explore Send, Receive, and connected applications.
+From a checkout of the frozen source, Nix with flakes enabled can build the
+Field CLI for disposable owner-only development sessions:
 
-The [installation guide](docs/GETTING_STARTED.md) contains the configured
-catalog URL, signer identity, supported platform targets, and the full
-walkthrough. Only install from a trusted, verified release.
+```sh
+nix build "path:$PWD?dir=modules/field_wallet_ui#cli" --no-update-lock-file --no-write-lock-file
+./result/bin/field-wallet-cli --help
+session="$(mktemp -d)"
+./result/bin/field-wallet-cli --session "$session" status
+```
+
+The CLI is not a consumer catalog app. It can list and inspect an existing
+disposable Field wallet and prepare reviewed TestToken sends; it cannot create
+wallets, receive private payments or run token/program calls. Follow the
+[CLI guide](docs/CLI.md) for owner-only credentials, accounts, balances,
+unsigned review, explicit approval and status polling. Never point it at an
+active Basecamp profile.
 
 ## Build applications with Field
 
@@ -103,8 +150,11 @@ cmake --build /tmp/field-provider-sdk
 ctest --test-dir /tmp/field-provider-sdk --output-on-failure
 ```
 
-Start with the [SDK integration guide](sdk/cpp/README.md) and
-[provider specification](docs/PROVIDER.md).
+Start with the [SDK integration guide](sdk/cpp/README.md), the
+[provider specification](docs/PROVIDER.md), and the
+[Balance Reader example](sdk/cpp/examples/balance-reader/README.md).
+If you use AI to develop a Basecamp app or explore Field, use the
+[AI guide](docs/AI_GUIDE.md) alongside the SDK documentation.
 
 ### Testimonial reference application
 
@@ -147,6 +197,12 @@ explain the integration boundary, including compatibility with official
 Core 0.8.1.
 
 ## Security and privacy
+
+Private by design is a design principle: privacy shapes the wallet's
+architecture, permissions and upstream development. It is not a guarantee
+of anonymity. Field's proposed upstream improvements are separate from the
+capabilities shipped in this release.
+
 
 - **Self-custody:** software wallet keys stay local, and wallet storage is
   password-encrypted. Applications never receive private keys.
@@ -194,24 +250,31 @@ A Linux CI workflow exercises all seven native payment routes against a real
 disposable standalone LEZ sequencer in RISC0 DEV MODE. This is separate
 from proof-enabled official-testnet validation. All seven fungible-token
 journeys and the Testimonial publication lifecycle passed live in ordinary
-Basecamp integration checkpoints. Final CI, platform installation, and
-catalog qualification remain separate; the
-[capability matrix](docs/RELEASE_CAPABILITIES.md) documents evidence and
-remaining limitations, including native exact-message claim retesting,
-unadmitted public recipients, and incomplete remote history discovery.
+Basecamp integration checkpoints. The frozen source completed the seven-route Linux CI
+[run](https://github.com/0xterricola/field-wallet/actions/runs/52636684998);
+all four catalog packages were independently verified for their signature,
+platform coverage, hashes and bound source revision. The exact released
+code is [9d05c31](https://github.com/0xterricola/field-wallet/tree/9d05c3139cb1731c495afa55bf9bd60a797c811a).
+Published-package installation and runtime acceptance on both operating
+systems are distinct from those checks. The
+[capability matrix](docs/RELEASE_CAPABILITIES.md) documents the scope,
+evidence and remaining limits, including native exact-message claim retesting,
+unadmitted public recipients and incomplete remote history discovery.
 
 ## Documentation
 
 | Audience | Resources |
 | --- | --- |
-| Wallet users | [Getting started](docs/GETTING_STARTED.md) · [Tokens](docs/TOKENS.md) · [Private Receive](docs/PRIVATE_RECEIVE.md) · [Fee review](docs/NATIVE_SEND_FEE_REVIEW.md) |
-| Application developers | [Provider SDK](sdk/cpp/README.md) · [Provider interface](docs/PROVIDER.md) · [Testimonial example](sdk/cpp/examples/testimonial-demo/README.md) |
+| Wallet users | [Getting started](docs/GETTING_STARTED.md) · [First funding](docs/FIRST_FUNDING.md) · [Tokens](docs/TOKENS.md) · [Private payments](docs/PRIVATE_RECEIVE.md) · [Fee review](docs/NATIVE_SEND_FEE_REVIEW.md) · [Connected apps](docs/GETTING_STARTED.md#connected-apps) · [Testimonial](docs/GETTING_STARTED.md#publish-a-testimonial) |
+| Application developers | [Provider SDK](sdk/cpp/README.md) · [Provider interface](docs/PROVIDER.md) · [Balance Reader](sdk/cpp/examples/balance-reader/README.md) · [Testimonial example](sdk/cpp/examples/testimonial-demo/README.md) · [AI guide](docs/AI_GUIDE.md) |
 | Contributors | [Architecture](docs/ARCHITECTURE.md) · [Adapter design](docs/FIELD_LEZ_ADAPTER_DESIGN.md) · [CLI](docs/CLI.md) · [Package verification](docs/RELEASE_REBIND.md) |
 | Security and release reviewers | [Capabilities](docs/RELEASE_CAPABILITIES.md) · [Security](docs/BASECAMP_SECURITY.md) · [Upstream limitations](docs/OFFICIAL_CORE_BLOCKERS.md) · [Release history](docs/RELEASE_HISTORY.md) |
 | Logos ecosystem | [LP-0021 alignment](docs/LP-0021_ALIGNMENT.md) · [Evaluator walkthrough](docs/EVALUATOR_DEMO.md) |
 
 Field Wallet is developed toward
 [Logos λPrize LP-0021](https://github.com/logos-co/lambda-prize/blob/master/prizes/LP-0021.md).
+Publication is not prize qualification: official evaluation and independent,
+sustained adoption are separate.
 Feedback and contributions are welcome through
 [GitHub Issues](https://github.com/0xterricola/field-wallet/issues).
 Never include recovery phrases, passwords, private keys, or wallet storage files
