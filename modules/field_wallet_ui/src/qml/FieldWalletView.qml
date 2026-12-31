@@ -15716,9 +15716,9 @@ Rectangle {
         }
     }
 
-    // Recovery phrase backup: show the words numbered (not selectable, so
-    // they are not casually copied to the clipboard), then ask for three of
-    // them at random positions before the phrase is cleared for good.
+    // Recovery phrase backup: show numbered words, permit deliberate copying,
+    // then require the existing three-word confirmation. The source phrase is
+    // cleared after confirmation; copying does not acknowledge the backup.
     Rectangle {
         id: recoveryBackup
         objectName: "recoveryBackupOverlay"
@@ -15734,6 +15734,7 @@ Rectangle {
         property bool verifying: false
         property var checkIndices: []
         property bool mismatch: false
+        property bool copied: false
 
         function pickIndices() {
             var chosen = []
@@ -15769,7 +15770,10 @@ Rectangle {
                 root.backend.clearRecoveryPhrase()
         }
 
-        onVisibleChanged: resetCheck()
+        onVisibleChanged: {
+            resetCheck()
+            copied = false
+        }
 
         ColumnLayout {
             width: Math.min(620, parent.width - 48)
@@ -15789,9 +15793,9 @@ Rectangle {
             Text {
                 Layout.fillWidth: true
                 text: recoveryBackup.verifying
-                    ? "Enter the words at these positions from your written copy. "
+                    ? "Enter the words at these positions from your secure backup. "
                         + "Field clears the phrase after this and cannot show it again."
-                    : "Write these " + recoveryBackup.words.length + " words down in order "
+                    : "Back up these " + recoveryBackup.words.length + " words in order "
                         + "and keep them somewhere safe and offline. They are the only way "
                         + "to restore this wallet."
                 color: root.secondary
@@ -15888,7 +15892,7 @@ Rectangle {
                 objectName: "recoveryMismatch"
                 Layout.fillWidth: true
                 visible: recoveryBackup.mismatch
-                text: "Those words do not match. Check your written copy, or go back to the phrase."
+                text: "Those words do not match. Check your backup, or go back to the phrase."
                 color: fieldTheme.error
                 font.pixelSize: 13
                 wrapMode: Text.WordWrap
@@ -15898,7 +15902,9 @@ Rectangle {
             Text {
                 Layout.fillWidth: true
                 visible: !recoveryBackup.verifying
-                text: "Do not share this phrase or photograph it. Field support will never ask for it."
+                text: recoveryBackup.copied
+                    ? "Copied. Clipboard history or other apps may retain the words. Clear it after saving an offline backup. Never share the phrase."
+                    : "Do not share or photograph this phrase. Copy only to a trusted offline backup; other apps may read the clipboard. Field support will never ask for it."
                 color: root.cyan
                 font.pixelSize: 13
                 wrapMode: Text.WordWrap
@@ -15908,6 +15914,20 @@ Rectangle {
             RowLayout {
                 Layout.fillWidth: true
                 spacing: 12
+
+                DialogActionButton {
+                    objectName: "recoveryCopyButton"
+                    visible: !recoveryBackup.verifying
+                    enabled: recoveryBackup.visible && recoveryBackup.words.length > 0
+                    text: recoveryBackup.copied ? "Copy again" : "Copy recovery phrase"
+                    onClicked: {
+                        if (!recoveryBackup.visible || recoveryBackup.verifying
+                                || recoveryBackup.words.length === 0)
+                            return
+                        root.copyToClipboard(root.recoveryPhrase.trim())
+                        recoveryBackup.copied = true
+                    }
+                }
 
                 DialogActionButton {
                     objectName: "recoveryBackButton"
@@ -15922,7 +15942,7 @@ Rectangle {
                     visualRole: "primary"
                     objectName: "recoveryWrittenButton"
                     visible: !recoveryBackup.verifying
-                    text: "I've written it down"
+                    text: "I've backed it up"
                     onClicked: {
                         recoveryBackup.pickIndices()
                         recoveryBackup.verifying = true

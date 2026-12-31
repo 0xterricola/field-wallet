@@ -3875,15 +3875,32 @@ Item {
         }
         function test_recoveryBackupRequiresWordsFromTheWrittenCopy() {
             var words = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot",
-                         "golf", "hotel", "india", "juliet", "kilo", "lima"]
+                         "golf", "hotel", "india", "juliet", "kilo", "lima",
+                         "mike", "november", "oscar", "papa", "quebec", "romeo",
+                         "sierra", "tango", "uniform", "victor", "whiskey", "xray"]
             fakeBackend.recoveryClears = 0
+            view.copyToClipboard("clipboard-before-backup")
             fakeBackend.recoveryPhrase = words.join(" ")
             var overlay = findChild(view, "recoveryBackupOverlay")
             tryVerify(function() { return overlay.visible })
             verify(findChild(view, "recoveryWordGrid").visible)
+            compare(readClipboard(), "clipboard-before-backup")
+            var copy = findChild(view, "recoveryCopyButton")
+            verify(copy.visible && copy.enabled)
+            var copyTop = copy.mapToItem(overlay, 0, 0)
+            verify(copyTop.y >= 0 && copyTop.y + copy.height <= overlay.height)
+            mouseClick(copy)
+            compare(readClipboard(), words.join(" "))
+            verify(overlay.copied)
+            compare(fakeBackend.recoveryClears, 0)
+            verify(!overlay.verifying)
+            // Do not leave even the synthetic phrase on the test clipboard.
+            view.copyToClipboard("clipboard-after-copy")
+            pasteTarget.text = ""
 
             mouseClick(findChild(view, "recoveryWrittenButton"))
             tryVerify(function() { return overlay.verifying })
+            verify(!copy.visible)
             compare(overlay.checkIndices.length, 3)
 
             var f0 = findChild(view, "recoveryCheck0")
@@ -3903,6 +3920,10 @@ Item {
             compare(f0.text, "")
             compare(f2.text, "")
             tryVerify(function() { return !overlay.visible })
+            verify(!overlay.copied)
+            verify(!copy.enabled)
+            compare(fakeBackend.recoveryPhrase, "")
+            compare(readClipboard(), "clipboard-after-copy")
         }
         function test_amountsAreExactAndGrouped() {
             compare(view.groupDigits("0"), "0")

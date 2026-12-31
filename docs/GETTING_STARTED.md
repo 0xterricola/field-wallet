@@ -46,8 +46,12 @@ wallet files to an app, support agent or AI assistant.
 - **New wallet** — Choose **Separate Field wallet** on the setup screen. If you
   already see a list of wallets, start with **+ Create wallet**. Name it,
   set and confirm a unique password, then choose **Create wallet**. Record the
-  words privately. Choose **I've written it down**, enter the requested words
-  and select **Confirm backup** before funding.
+  words privately. Starting with Field UI 0.2.1, you can use **Copy recovery phrase** during this screen only
+  to save a trusted offline backup; other apps and clipboard history may retain
+  the phrase, so clear the clipboard afterward. Choose **I've backed it up**
+  (or **I've written it down** in 0.2.0),
+  enter the requested words and select **Confirm backup** before funding. Field
+  discards the phrase after confirmation and cannot show it again.
 - **Existing Field wallet** — Select it, enter the password and choose
   **Open wallet**. Restart Basecamp to switch wallets.
 - **Lost local copy** — Use **Recover from recovery phrase** inside Field,
