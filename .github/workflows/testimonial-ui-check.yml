@@ -1,0 +1,29 @@
+name: Testimonial UI verification
+on:
+  push:
+    branches: [main]
+    paths:
+      - sdk/cpp/examples/testimonial-demo/ui/**
+      - sdk/cpp/examples/testimonial-demo/src/**
+  pull_request:
+    paths:
+      - sdk/cpp/examples/testimonial-demo/ui/**
+      - sdk/cpp/examples/testimonial-demo/src/**
+      - .github/workflows/testimonial-ui-check.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  testimonial-ui:
+    name: Testimonial UI native tests (linux-amd64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@0b0e072294b088b73964f1d72dfdac0951439dbd
+      - name: Run Testimonial backend and QML tests
+        run: |
+          set -euo pipefail
+          nix develop "path:$GITHUB_WORKSPACE?dir=modules/field_wallet_ui" --no-update-lock-file --no-write-lock-file --accept-flake-config -c bash -c 'set -euo pipefail; cmake -S sdk/cpp/examples/testimonial-demo/ui/tests/backend -B "$RUNNER_TEMP/testimonial-ui"; cmake --build "$RUNNER_TEMP/testimonial-ui" -j2; ctest --test-dir "$RUNNER_TEMP/testimonial-ui" --output-on-failure; runner="$(command -v qmltestrunner)"; qt_decl="$(cd "$(dirname "$runner")/.." && pwd)"; qmldir="$(find "$qt_decl" -path "*/QtQuick/Controls/qmldir" -print -quit)"; test -n "$qmldir"; imports="$(dirname "$(dirname "$(dirname "$qmldir")")")"; QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software QT_QUICK_CONTROLS_STYLE=Basic qmltestrunner -import "$imports" -input sdk/cpp/examples/testimonial-demo/ui/tests/qml'

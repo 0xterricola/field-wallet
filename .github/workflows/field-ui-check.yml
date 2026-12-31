@@ -1,0 +1,30 @@
+name: Field UI verification
+on:
+  push:
+    branches: [main]
+    paths:
+      - modules/field_wallet_ui/**
+      - modules/field_wallet/src/field_wallet_module.h
+      - .github/workflows/field-ui-check.yml
+  pull_request:
+    paths:
+      - modules/field_wallet_ui/**
+      - modules/field_wallet/src/field_wallet_module.h
+      - .github/workflows/field-ui-check.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  ui-tests:
+    name: Field UI native tests (linux-amd64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@0b0e072294b088b73964f1d72dfdac0951439dbd
+      - name: Run backend, address, amount and QML regressions
+        run: |
+          set -euo pipefail
+          nix develop "path:$GITHUB_WORKSPACE?dir=modules/field_wallet_ui" --no-update-lock-file --no-write-lock-file --accept-flake-config -c bash modules/field_wallet_ui/tests/run-native-tests.sh backend amount address qml

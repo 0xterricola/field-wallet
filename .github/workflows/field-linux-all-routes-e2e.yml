@@ -15,7 +15,12 @@ on:
       - scripts/e2e/**
       - scripts/demo/**
       - ci/**
-      - .github/workflows/field-linux-all-routes-e2e.yml
+      - '!modules/field_wallet_ui/src/qml/**'
+      - '!modules/field_wallet_ui/src/icons/**'
+      - '!modules/field_wallet_ui/tests/**'
+      - '!modules/field_wallet_ui/metadata.json'
+      - '!modules/field_wallet_ui/src/FieldWalletPlugin.h'
+      - '!sdk/cpp/examples/testimonial-demo/**'
   pull_request:
     paths:
       - modules/**
@@ -24,6 +29,12 @@ on:
       - scripts/demo/**
       - ci/**
       - .github/workflows/field-linux-all-routes-e2e.yml
+      - '!modules/field_wallet_ui/src/qml/**'
+      - '!modules/field_wallet_ui/src/icons/**'
+      - '!modules/field_wallet_ui/tests/**'
+      - '!modules/field_wallet_ui/metadata.json'
+      - '!modules/field_wallet_ui/src/FieldWalletPlugin.h'
+      - '!sdk/cpp/examples/testimonial-demo/**'
   workflow_dispatch:
 
 permissions:
