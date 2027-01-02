@@ -41,6 +41,8 @@ rather than introducing a separate execution or cryptography layer.
 
 ## Install
 
+[**Illustrated installation guide**](docs/INSTALL.md) (step-by-step with screenshots).
+
 1. [Install Logos Basecamp](https://docs.logos.co/basecamp/install-logos-basecamp)
    and open Settings → Package Repositories.
 2. Add the Terricola catalog URL below.

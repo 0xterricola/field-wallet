@@ -11,6 +11,8 @@ Use a disposable testnet wallet and test funds only.
 
 ## Install Field Wallet
 
+Prefer screenshots? Follow the [illustrated installation guide](INSTALL.md).
+
 1. Follow the [Basecamp installation guide](https://docs.logos.co/basecamp/install-logos-basecamp)
    and verify the download. The published packages cover Apple silicon Macs
    and x86-64 Linux.
@@ -20,7 +22,7 @@ Use a disposable testnet wallet and test funds only.
    Add the catalog only once, even if you have another URL for it.
 3. Open **Package Manager** and find **Field Wallet** from **Terricola**.
    Select the app (`field_wallet_ui`) and review the installation, including
-   its core (`field_wallet`). Both should be 0.2.0. No separate `lez_core`
+   its core (`field_wallet`). Field UI is currently 0.2.1 and Core is 0.2.0. No separate `lez_core`
    installation is required.
 4. Before trusting the publisher or installing, compare the fingerprint on
    each package with **`4E01 A993 CC37 B601`**. The catalog calls the key
